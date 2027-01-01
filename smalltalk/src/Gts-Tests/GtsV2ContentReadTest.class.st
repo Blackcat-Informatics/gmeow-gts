@@ -39,8 +39,8 @@ GtsV2ContentReadTest >> testWorkBudgetCasesAreReadByTheContentReader [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP1ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P1: framing, openers, links and healing, the nesting bound and resynchronisation. The five gaps are records that disagree with the text for the reader version or the code that they name: a hash algorithm that no version registers, in an opener of registry version 2, is unregistered_value for a reader of version 3 (P1 2.7), before the lineage is read; the signature algorithm 1 is below the lower bound of its enumeration, so it is unregistered_value (P2-1, P2-63), before the type of the next field; and a mark that names the finding 50 is applicable for a reader of version 3 (P1-96), so it is not counted as ignored."
-	self assertPart: 'P1' failsOnlyIn: #( 'header-previous-head-unheld-algorithm.json' 'resync-previous-head-unheld-algorithm.json' 'marks-filler-no-effect.json' 'marks-torn-tail-recorded.json' 'marks-registry-version-not-raised.json' )
+	"P1: framing, openers, links and healing, the nesting bound and resynchronisation. The two gaps are records that disagree with the text for the code that they name: the signature algorithm 1 is below the lower bound of its enumeration, so it is unregistered_value (P2-1, P2-63), before the type of the next field."
+	self assertPart: 'P1' failsOnlyIn: #( 'marks-filler-no-effect.json' 'marks-torn-tail-recorded.json' )
 ]
 
 { #category : #tests }

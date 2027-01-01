@@ -37,7 +37,7 @@ func lastIndexType(registry uint64) uint64 {
 // earlier frame of the segment stopped the fold: a frame type of the payload is then
 // any positive integer in a registry version above the reader’s.
 func checkIndexPayload(payload []byte, registry, reader uint64, structural, afterStop bool) *contentFailure {
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	last := lastIndexType(min(registry, reader))
 	frameType := func() {
 		code := c.uintBetween(1, math.MaxUint64, UnregisteredValue)
@@ -118,7 +118,7 @@ func indexGraph(c *foldCursor, future, afterStop bool) {
 	for field := uint64(1); field < fields && c.reason == ""; field++ {
 		end, reason := itemEnd(c.data, c.pos)
 		if reason != "" {
-			c.reason = reason
+			c.reason, c.short = reason, reason == TornTail
 			return
 		}
 		c.pos = end

@@ -14,9 +14,15 @@ GtsV2BlobFold class >> limit: rebuiltBytesPerRead [
 
 { #category : #decoding }
 GtsV2BlobFold class >> membersOfFrameType: type content: content bytes: bytes [
-	"The members of the content of a blob frame (P4, frames 8 to 13) as { kind. digest. total length. body. entries }, kind 1 chunk, 2 blob, 3 recipe, 4 value, in directory order; or the one member of kind 0 for an external blob. Signals GtsV2EnvelopeError with the P2 reason of the first violation."
+	"As membersOfFrameType:content:bytes:newer: for a segment whose registry version the reader implements."
+	^ self membersOfFrameType: type content: content bytes: bytes newer: false
+]
+
+{ #category : #decoding }
+GtsV2BlobFold class >> membersOfFrameType: type content: content bytes: bytes newer: newer [
+	"The members of the content of a blob frame (P4, frames 8 to 13) as { kind. digest. total length. body. entries }, kind 1 chunk, 2 blob, 3 recipe, 4 value, in directory order; or the one member of kind 0 for an external blob. Signals GtsV2EnvelopeError with the P2 reason of the first violation, and GtsV2UnknownContentCode for the name algorithm of an external blob that only a later registry version can hold, when the segment is newer than the reader (P2-62)."
 	| pack members |
-	type = 12 ifTrue: [ ^ { self externalMember: content } ].
+	type = 12 ifTrue: [ ^ { self externalMember: content newer: newer } ].
 	type = 13 ifFalse: [ ^ { self memberOfType: type content: content bytes: bytes } ].
 	pack := GtsV2Pack read: content bytes: bytes.
 	members := OrderedCollection new.
@@ -26,12 +32,14 @@ GtsV2BlobFold class >> membersOfFrameType: type content: content bytes: bytes [
 ]
 
 { #category : #decoding }
-GtsV2BlobFold class >> externalMember: content [
+GtsV2BlobFold class >> externalMember: content newer: newer [
 	"The declaration of a blob stored elsewhere (frame 12), as the member { 0. digest. length. nil. entries }."
-	| fields name digest length |
+	| fields name algorithm digest length |
 	fields := content fields: 3.
 	name := fields next fields: 2.
-	name next uint = 1 ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	algorithm := name next uint.
+	(newer and: [ algorithm > 1 ]) ifTrue: [ GtsV2UnknownContentCode signal ].
+	algorithm = 1 ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	digest := GtsV2RdfColumns body: name next size: 32.
 	length := fields next uint.
 	^ { 0. digest. length. nil. #(). (self checkMedia: fields next) }
@@ -68,7 +76,7 @@ GtsV2BlobFold class >> entriesOf: bytes count: count total: length minimum: mini
 	"The grammar of the list in the order of its bytes comes before the counts (P1 3.1)."
 	[ (GtsV2PayloadGrammar new cursor: (GtsV2PayloadCursor on: bytes)) entries ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
-	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :entry |
+	entries := GtsV2RdfColumns readItem: bytes with: [ :entry |
 		| pair |
 		pair := entry fields: 2.
 		{ (GtsV2RdfColumns body: pair next size: 32). pair next uint } ].

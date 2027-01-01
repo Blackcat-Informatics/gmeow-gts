@@ -289,7 +289,7 @@ pub struct WireSegment<'a> {
     /// The index in `frames` of each ordinary frame so far, the lookup table of the target of a
     /// `stored_reference` (P1 3.1a): a frame that is not transparent and has an effective
     /// identifier.
-    ordinary: Vec<usize>,
+    pub(super) ordinary: Vec<usize>,
     /// The chain that decides where framing is lost, absent when the opener itself loses it.
     framing: Option<FramingChain>,
     /// The parity frames read so far, as condition 6 of P5 6.6 compares them.
@@ -1315,7 +1315,7 @@ fn read_frame<'a>(
         .as_ref()
         .ok()
         .and_then(|(frame, _)| frame.storage.unknown_codec());
-    let payload = if let Ok((frame, _)) = &envelope {
+    let mut payload = if let Ok((frame, _)) = &envelope {
         frame_payload(frame, segment, registry, budget)
     } else {
         let offsets = offsets.ok_or(FramingReason::UndelimitableInput)?;
@@ -1348,6 +1348,12 @@ fn read_frame<'a>(
     );
     let content = raw_content(data, &envelope, offsets);
     let envelope = envelope.and_then(|(frame, offset)| check_type_length(frame, offset));
+    // Nothing of a part is judged for a broken link or for a field rule's `malformed_value`.
+    if (link.state == LinkState::Broken || envelope.is_err())
+        && payload.holds_too_deep(frame_type, reader)
+    {
+        payload.refuse_depth();
+    }
     Ok((
         WireFrame {
             position: segment.items.len(),
@@ -1510,6 +1516,7 @@ fn end_at_resync(
     data: &[u8],
     lost: Boundary,
     offset: usize,
+    reader: u64,
 ) -> Result<(), FramingReason> {
     if let Some(frame) = segment.frames.last_mut().filter(|frame| {
         frame.position + 1 == segment.items.len() && frame.link.state == LinkState::Healed
@@ -1518,6 +1525,9 @@ fn end_at_resync(
         let stored = stored_identifier(data, field_offsets(data, last_item.offset)?[8]);
         frame.link.state = LinkState::Broken;
         frame.link.effective_identifier = stored;
+        if frame.payload.holds_too_deep(frame.frame_type, reader) {
+            frame.payload.refuse_depth();
+        }
         segment.head = stored;
     }
     segment.end_offset = offset;
@@ -1682,7 +1692,7 @@ fn recover_lost_item<'a>(
     });
     match walk.recover(scanner, start, boundary, budget, context.as_ref()) {
         Some(candidate @ Candidate::Accepted { offset, .. }) => {
-            end_at_resync(segment, data, boundary, offset)?;
+            end_at_resync(segment, data, boundary, offset, budget.reader_version())?;
             Ok(Some(candidate))
         }
         Some(candidate @ Candidate::Parity { offset, anchor }) => {

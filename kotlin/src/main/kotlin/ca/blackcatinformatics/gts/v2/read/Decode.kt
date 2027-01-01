@@ -146,7 +146,11 @@ class Decoder(
             when (major) {
                 2 -> byteView()
                 3 -> text()
-                4 -> pending += array()
+                4 -> {
+                    // Each open item takes at least one byte, so the bytes end long before a count held at the maximum is used up.
+                    val items = array()
+                    pending += minOf(items, UINT_MAX - pending)
+                }
                 7 -> boolean()
                 0, 1 -> head(major)
                 else -> fail(WireReason.WRONG_TYPE, offset)

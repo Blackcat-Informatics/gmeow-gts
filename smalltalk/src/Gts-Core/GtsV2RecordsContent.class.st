@@ -14,7 +14,7 @@ GtsV2RecordsContent class >> checkType: type content: content bytes: bytes [
 		^ GtsV2RdfSuppression new read: content bytes: bytes dictionary: #() segment: Dictionary new ].
 	records := GtsV2RdfSuppression new.
 	count := (content fields: 1) next uint.
-	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :item |
+	entries := GtsV2RdfColumns readItem: bytes with: [ :item |
 		| fields leaf |
 		fields := item fields: 2.
 		leaf := records leaf: fields next.
@@ -29,7 +29,7 @@ GtsV2RecordsContent class >> entriesOfType: type content: content bytes: bytes [
 	"The records of a bindings (6) or suppression (7) frame, after checkType:content:bytes: passed. A binding is { #binding. leaves. referent. false }; a suppression entry is { kind. leaves. referent. hasGraph }, each leaf being a postfix program of GtsV2RdfSuppression and a referent { #blob. algorithm. digest }, { #frame. identifier } or { #state. identifier }. The leaves of a line entry end with its graph when it has one."
 	| reader |
 	reader := GtsV2RdfSuppression new.
-	^ GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :item |
+	^ GtsV2RdfColumns readItem: bytes with: [ :item |
 		type = 6
 			ifTrue: [ self bindingOf: item reader: reader ]
 			ifFalse: [ self suppressionOf: item reader: reader ] ]

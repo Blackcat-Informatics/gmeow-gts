@@ -28,12 +28,13 @@ type ReadCapacity struct {
 	// CryptographicUnits bounds key admission, sealed openings and ordinary signature verification.
 	CryptographicUnits uint64
 	// RegistryVersion is the registry version the reader declares. From
-	// version 3 the reader refuses an item deeper than the nesting limit.
+	// version 3 the reader refuses an item deeper than the nesting limit, in a
+	// segment of any registry version (P1 6.3a).
 	RegistryVersion uint64
 }
 
 // depthLimit returns the nesting limit the reader applies, or zero when the
-// declared registry version sets none.
+// registry version it declares sets none. The version of a segment has no part in it.
 func (c ReadCapacity) depthLimit() int {
 	if c.RegistryVersion >= 3 {
 		return nestingLimit
@@ -229,13 +230,9 @@ func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
 	return "", 0
 }
 
-// check verifies the decoded bytes of a frame. A decoded CBOR payload that
-// holds an item deeper than the limit is refused for depth by a reader that
-// declares registry version 3, unless the typed grammar of the frame type, run
-// over the bytes in order, fails at a byte before that item: that failure
-// stands, so the payload stays verified and the frame is judged as malformed by
-// its own grammar. The failure is recorded on the frame as PayloadFailure and
-// its reason as Malformed, at every registry version.
+// check verifies the decoded bytes of a frame. A reader that applies the nesting
+// limit refuses a CBOR payload that holds a deeper item. The refusal holds until the
+// content phase settles it.
 func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	f.checkStored()
 	if !f.payloadTyped {
@@ -256,25 +253,20 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		// P8 7.2 step 1: the payload of a sealed frame is the ciphertext, checked
 		// against decoded_length and payload_digest whatever its storage holds;
 		// no step that decodes a payload runs, and P8-19 judges the storage.
-		if uint64(len(decoded)) != f.DecodedLength {
-			return Payload{State: Damaged, Reason: DecodedLength}
-		}
 	case !f.storage.reference && (f.storage.tag > 2 || f.storage.codec > 1):
 		return Payload{State: Unchecked, Reason: UnknownCodec}
 	case f.storage.reference:
-		target, found := s.referenced(f)
+		target, awaited, found := s.referenced(f)
 		if found != nil {
 			f.inherited = found.State == Unchecked
 			return *found
 		}
-		decoded = target
-		if uint64(len(decoded)) != f.DecodedLength {
-			return Payload{State: Damaged, Reason: DecodedLength}
+		resolved := b.verify(f, target)
+		if awaited != nil {
+			return f.awaitTarget(awaited, resolved)
 		}
+		return resolved
 	case f.storage.tag == 1:
-		if uint64(len(decoded)) != f.DecodedLength {
-			return Payload{State: Damaged, Reason: DecodedLength}
-		}
 	default:
 		header := zstdHeader(f.DecodedLength)
 		blocks, ok := bytes.CutPrefix(decoded, header)
@@ -289,29 +281,20 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 			return Payload{State: Damaged, Reason: DecodeFailed}
 		}
 	}
+	return b.verify(f, decoded)
+}
 
+// verify judges the decoded bytes of a frame against its envelope and the nesting limit.
+func (b *payloadBudget) verify(f *frameFields, decoded []byte) Payload {
+	if uint64(len(decoded)) != f.DecodedLength {
+		return Payload{State: Damaged, Reason: DecodedLength}
+	}
 	digest := hash("gts2 payload", decoded)
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
-	// The payload of a type that the reader does not hold for the segment has no grammar.
-	held := f.Type <= lastRegisteredFrame || heldFrameType(f.Type, min(s.Opener.Registry, b.capacity.RegistryVersion))
-	if held && (cborPayload(f.Type) || f.Type == structuralIndexType || f.Type == snapshotType) {
-		// The grammar decides only what stands before the first item deeper than the
-		// limit, at every registry version; a payload that holds no such item has no
-		// refusal to precede, and the wire read judges no content.
-		if refusal, deep := firstDeepOffset(decoded, nestingLimit); deep {
-			if failure := firstTypedFailure(f.Type, f.Content, decoded, refusal, s.Opener.Registry, b.capacity.RegistryVersion); failure != nil {
-				f.PayloadFailure = failure
-				if f.Malformed == "" {
-					f.Malformed = failure.Reason
-				}
-				return Payload{State: Verified, Decoded: decoded}
-			}
-			if b.capacity.depthLimit() != 0 {
-				return Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}
-			}
-		}
+	if cborPayload(f.Type) {
+		return f.admitDepth(decoded, b.capacity.depthLimit())
 	}
 	return Payload{State: Verified, Decoded: decoded}
 }
@@ -332,37 +315,35 @@ func (s *Segment) noteOrdinary(f *Frame, decoded []byte) {
 // referenced looks up the target of a stored_reference among the ordinary frames
 // already delimited in this segment (P1-40c). It returns the verified decoded bytes of
 // the target, or the payload that the reference takes: damaged for any lookup
-// failure, unchecked with the target's reason for a refused target.
-func (s *Segment) referenced(f *frameFields) ([]byte, *Payload) {
+// failure, unchecked with the target's reason for a refused target. The target is
+// returned too while the content phase has yet to settle its refusal for depth.
+func (s *Segment) referenced(f *frameFields) ([]byte, *Frame, *Payload) {
 	damaged := &Payload{State: Damaged, Reason: ReferenceTarget}
 	if f.referenceTarget >= uint64(len(s.ordinary)) {
-		return nil, damaged
+		return nil, nil, damaged
 	}
 	entry := s.ordinary[f.referenceTarget]
 	target := entry.frame
-	if target.Type != f.Type || target.reference || !envelopeSound(target) || target.Link != Linked && target.Link != Healed {
-		return nil, damaged
+	if target.Type != f.Type || target.reference || !envelopeHolds(target) || target.Link != Linked && target.Link != Healed {
+		return nil, nil, damaged
 	}
-	switch target.Payload.State {
-	case Unchecked:
-		return nil, &Payload{State: Unchecked, Reason: target.Payload.Reason, Count: target.Payload.Count}
-	case Verified:
-		return entry.decoded, nil
+	switch {
+	case target.depth != nil:
+		return entry.decoded, target, nil
+	case target.Payload.State == Unchecked:
+		return nil, nil, &Payload{State: Unchecked, Reason: target.Payload.Reason, Count: target.Payload.Count}
+	case target.Payload.State == Verified:
+		return entry.decoded, nil, nil
 	}
-	return nil, damaged
-}
-
-// envelopeSound reports whether the envelope decoded: a typed failure of the payload
-// grammar is a failure of the content, not of the envelope.
-func envelopeSound(f *Frame) bool {
-	return envelopeHolds(f) || f.PayloadFailure != nil && f.Malformed == f.PayloadFailure.Reason
+	return nil, nil, damaged
 }
 
 // cborPayload reports whether the decoded payload of a frame type is a CBOR
 // root. Chunk, blob and external payloads are not.
 func cborPayload(frameType uint64) bool {
 	switch frameType {
-	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, stringIndexType:
+	case 1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, keysType, snapshotType, certificationType,
+		structuralIndexType, summaryType, executableType, stringIndexType, sourceIndexType:
 		return true
 	}
 	return false

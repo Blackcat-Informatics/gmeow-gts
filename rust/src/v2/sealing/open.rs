@@ -15,21 +15,19 @@
 
 use std::collections::HashMap;
 
-use ciborium::value::Value;
-
 use super::{
     code::{
-        SealedFinding, AEAD, CODEC_CONSTRAINT, COMMITMENT, DAMAGED_FRAME, EXCEEDS_CAPACITY,
-        FAILED_OPENINGS, FORBIDDEN_COMBINATION, INCONSISTENT_COUNTS, INDEX_CLAIM_FAILED,
-        KEY_CONFLICT, MALFORMED_VALUE, NESTING_DEPTH, OUT_OF_RANGE, PAYLOAD_DIGEST, SEALED_MEMBERS,
-        SEALED_ORDINAL, SEAL_FAILED, SEGMENT_KEY_NOT_HELD, UNORDERED_OR_REPEATED,
-        UNREFERENCED_UNIT, UNWRAP_FAILED, WRONG_LENGTH, WRONG_TYPE,
+        malformed_code, SealedFinding, AEAD, CODEC_CONSTRAINT, CODEC_SUBJECT, COMMITMENT,
+        DAMAGED_FRAME, EXCEEDS_CAPACITY, FAILED_OPENINGS, FORBIDDEN_COMBINATION,
+        INCONSISTENT_COUNTS, INDEX_CLAIM_FAILED, KEY_CONFLICT, MALFORMED_VALUE, NESTING_DEPTH,
+        OUT_OF_RANGE, PAYLOAD_DIGEST, SEALED_MEMBERS, SEALED_ORDINAL, SEAL_FAILED,
+        SEGMENT_KEY_NOT_HELD, UNKNOWN_CODEC, UNKNOWN_ENUMERATION_VALUE, UNORDERED_OR_REPEATED,
+        UNREFERENCED_UNIT, UNWRAP_FAILED, WRONG_LENGTH,
     },
     crypto::{associated_data, OpenFailure, SealKeys, AES256_GCM_SIV},
+    depth::Versions,
     hpke::{unwrap, wrap_info, HPKE_BASE_XWING, WRAPPED_LENGTH},
-    inner::{
-        first_item, judge, pair, uint, InnerDetail, InnerFrame, InnerLimits, InnerStop, UnreadInner,
-    },
+    inner::{judge, InnerDetail, InnerFrame, InnerLimits, InnerStop, UnreadInner},
     input::ValidatedSealing,
     members,
     xwing::CIPHERTEXT_LENGTH,
@@ -45,6 +43,8 @@ use crate::v2::{
     Decoder, HeaderError,
 };
 
+/// The step of reading whose findings the payload check gives (P7 3.2, `R7`).
+const PAYLOAD_STEP: u8 = 7;
 /// The frame type `keys` (P8 3.1).
 pub const KEYS: u64 = 17;
 /// The frame type `sealed` (P8 3.1).
@@ -75,8 +75,8 @@ pub enum NotOpened {
     /// The frame is above the reader's capacity or the failed openings of its key
     /// (`exceeds_capacity`).
     ExceedsCapacity,
-    /// The inner payload is above the capacity of the reader (`exceeds_capacity`, payload state
-    /// `unchecked`).
+    /// The inner payload is above the capacity of the reader, or an inner root nests deeper than
+    /// the bound (`exceeds_capacity`, payload state `unchecked`).
     PayloadCapacity,
     /// The reader does not hold this codec, or storage tag, of the inner payload (`unknown_codec`).
     UnknownCodec(u64),
@@ -152,58 +152,6 @@ pub(in crate::v2) struct Opening<'r, 'w> {
 /// The segment key of a key entry, resolved once for the read (P8 9.4).
 type Resolution = Option<[u8; 32]>;
 
-/// The elements of a deterministic array that `grammar` reads and that fills `bytes` whole, or the
-/// reason that P1 gives.
-fn whole_array(
-    bytes: &[u8],
-    grammar: impl FnOnce(&mut Decoder<'_>) -> Result<(), HeaderError>,
-) -> Result<Vec<Value>, u64> {
-    match first_item(bytes, grammar)? {
-        (Value::Array(items), length) if length == bytes.len() => Ok(items),
-        (Value::Array(_), _) => Err(WRONG_LENGTH),
-        _ => Err(WRONG_TYPE),
-    }
-}
-
-/// The payload of a `keys` frame: its key entries, then its recipient entries (P8 4.2). A cipher or
-/// a suite that the reader does not hold is one in a segment of a `newer` registry version than the
-/// reader's, and `unregistered_value` in any other (P8-59).
-fn keys_payload(cursor: &mut Decoder<'_>, newer: bool) -> Result<(), HeaderError> {
-    let last = |held| if newer { u64::MAX } else { held };
-    cursor.record(2)?;
-    for _ in 0..cursor.head(4)? {
-        cursor.record(3)?;
-        cursor.fixed::<32>()?;
-        cursor.code(last(AES256_GCM_SIV))?;
-        cursor.byte_string(None)?;
-    }
-    for _ in 0..cursor.head(4)? {
-        cursor.record(5)?;
-        cursor.code(last(HPKE_BASE_XWING))?;
-        cursor.fixed::<32>()?;
-        cursor.fixed::<32>()?;
-        cursor.byte_string(None)?;
-        cursor.byte_string(None)?;
-    }
-    Ok(())
-}
-
-/// The content record `[key_index, sealed_index, opening_nonce]` of a sealed frame (P8 6.1).
-fn sealed_content(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
-    cursor.record(3)?;
-    cursor.uint()?;
-    cursor.uint()?;
-    cursor.fixed::<32>().map(|_| ())
-}
-
-/// A `bytes32` field, or the reason that P1 gives.
-fn bytes32(value: &Value) -> Result<[u8; 32], u64> {
-    match value {
-        Value::Bytes(bytes) => bytes.as_slice().try_into().map_err(|_cause| WRONG_LENGTH),
-        _ => Err(WRONG_TYPE),
-    }
-}
-
 /// The `key_index` that a sealed frame's content gives, whenever it can be read: no other field of
 /// the content or of the envelope decides it, nor the link, payload or outcome of the frame (P8 4.3,
 /// P8-49 and P8-61).
@@ -218,24 +166,6 @@ pub(super) fn sealed_key_index(frame: &WireFrame<'_>) -> Option<u64> {
     content.uint().ok()
 }
 
-fn key_entry(value: &Value) -> Result<KeyEntry, u64> {
-    let Value::Array(fields) = value else {
-        return Err(WRONG_TYPE);
-    };
-    let [key_id, cipher, context] = fields.as_slice() else {
-        return Err(WRONG_LENGTH);
-    };
-    let (Some(cipher), Value::Bytes(context)) = (uint(cipher), context) else {
-        return Err(WRONG_TYPE);
-    };
-    Ok(KeyEntry {
-        key_id: bytes32(key_id)?,
-        cipher,
-        context: context.clone(),
-        recipients: Vec::new(),
-    })
-}
-
 /// One recipient entry as its fields (P8 4.2), before the rules of 9.3.
 struct Row {
     suite: u64,
@@ -245,28 +175,37 @@ struct Row {
     wrapped: Vec<u8>,
 }
 
-fn recipient_row(value: &Value) -> Result<Row, u64> {
-    let Value::Array(fields) = value else {
-        return Err(WRONG_TYPE);
-    };
-    let [suite, id, target, Value::Bytes(encapsulation), Value::Bytes(wrapped)] = fields.as_slice()
-    else {
-        return Err(if fields.len() == 5 {
-            WRONG_TYPE
-        } else {
-            WRONG_LENGTH
+/// The key entries and the recipient entries of the payload of a `keys` frame (P8 4.2), in the
+/// order of its bytes. The grammar names every item and none as deep as the nesting bound, so it
+/// fails on a deeper payload before the item that is too deep (P1 6.3a).
+/// A cipher or a suite that the reader does not hold is no violation in a segment of a later
+/// registry version (`newer`, P8-59).
+fn keys_payload(payload: &[u8], newer: bool) -> Result<(Vec<KeyEntry>, Vec<Row>), HeaderError> {
+    let mut walk = Decoder::new(payload, 0);
+    walk.record(2)?;
+    let mut keys = Vec::new();
+    for _ in 0..walk.head(4)? {
+        walk.record(3)?;
+        keys.push(KeyEntry {
+            key_id: *walk.fixed::<32>()?,
+            cipher: walk.registry_code(AES256_GCM_SIV, newer)?,
+            context: walk.byte_string(None)?.to_vec(),
+            recipients: Vec::new(),
         });
-    };
-    let Some(suite) = uint(suite) else {
-        return Err(WRONG_TYPE);
-    };
-    Ok(Row {
-        suite,
-        recipient_key_id: bytes32(id)?,
-        target: bytes32(target)?,
-        encapsulation: encapsulation.clone(),
-        wrapped: wrapped.clone(),
-    })
+    }
+    let mut rows = Vec::new();
+    for _ in 0..walk.head(4)? {
+        walk.record(5)?;
+        rows.push(Row {
+            suite: walk.registry_code(HPKE_BASE_XWING, newer)?,
+            recipient_key_id: *walk.fixed::<32>()?,
+            target: *walk.fixed::<32>()?,
+            encapsulation: walk.byte_string(None)?.to_vec(),
+            wrapped: walk.byte_string(None)?.to_vec(),
+        });
+    }
+    walk.end()?;
+    Ok((keys, rows))
 }
 
 /// The reason that the rules of P8 9.3 give one recipient entry, or `None` when it is admitted.
@@ -338,6 +277,17 @@ enum Verdict {
     Applied { entry: KeyEntry, reasons: Vec<u64> },
 }
 
+/// The next item after the first frame of `frames` that is not a transparent frame, or `None` when
+/// there is none or when it is not a frame (P8-61). A gap in the positions is an item of another
+/// kind, a damaged region included.
+fn following_item<'f, 'a>(frames: &'f [WireFrame<'a>]) -> Option<&'f WireFrame<'a>> {
+    frames
+        .windows(2)
+        .take_while(|pair| pair[0].position + 1 == pair[1].position)
+        .map(|pair| &pair[1])
+        .find(|next| !next.transparent)
+}
+
 /// Judge one `keys` frame in the order of P8-59 and then its recipient entries (P8 9.3). `newer` is
 /// whether the segment is of a later registry version than the reader's.
 fn judge_keys(
@@ -362,6 +312,19 @@ fn judge_keys(
     }
 }
 
+/// The entry count and the recipient count of the content record of a `keys` frame (P8 4.2), or the
+/// reason of its first violation.
+fn counts(content: &[u8]) -> Result<(u64, u64), u64> {
+    let read = || {
+        let mut record = Decoder::new(content, 0);
+        record.record(2)?;
+        let counts = (record.uint()?, record.uint()?);
+        record.end()?;
+        Ok(counts)
+    };
+    read().map_err(|error: HeaderError| malformed_code(error.reason))
+}
+
 /// The rules of `P8-59` after the payload is verified: the key entry that the frame applies and
 /// the reasons of its refused recipient entries, or the reason of the one violation. The payload
 /// comes with whether the segment is of a later registry version than the reader's.
@@ -375,36 +338,15 @@ fn keys_verdict(
     if !matches!(envelope.storage, Storage::Plain) {
         return Err(FORBIDDEN_COMBINATION);
     }
-    let counts = whole_array(envelope.content, pair)?;
-    let [entry_count, recipient_count] = counts.as_slice() else {
-        return Err(WRONG_LENGTH);
-    };
-    let (Some(entry_count), Some(recipient_count)) = (uint(entry_count), uint(recipient_count))
-    else {
-        return Err(WRONG_TYPE);
-    };
+    let (entry_count, recipient_count) = counts(envelope.content)?;
     if entry_count
         .checked_add(recipient_count)
         .is_none_or(|sum| sum < 1)
     {
         return Err(OUT_OF_RANGE);
     }
-    let payload = whole_array(decoded, |cursor| keys_payload(cursor, newer))?;
-    let [Value::Array(entries), Value::Array(recipients)] = payload.as_slice() else {
-        return Err(if payload.len() == 2 {
-            WRONG_TYPE
-        } else {
-            WRONG_LENGTH
-        });
-    };
-    let keys = entries
-        .iter()
-        .map(key_entry)
-        .collect::<Result<Vec<_>, _>>()?;
-    let rows = recipients
-        .iter()
-        .map(recipient_row)
-        .collect::<Result<Vec<_>, _>>()?;
+    let (keys, rows) =
+        keys_payload(decoded, newer).map_err(|error| malformed_code(error.reason))?;
     if u64::try_from(keys.len()) != Ok(entry_count)
         || u64::try_from(rows.len()) != Ok(recipient_count)
     {
@@ -441,11 +383,10 @@ struct SegmentState {
     /// The first sealed frame under each key index, and the number of sealed frames under it.
     under: HashMap<u64, (usize, u64)>,
     findings: Vec<SealedFinding>,
-    /// The registry version of the segment and that of the reader.
-    registry: u64,
-    reader: u64,
-    /// The segment is of a registry version above the reader's.
-    newer: bool,
+    /// The registry versions of the segment and of the reader.
+    versions: Versions,
+    /// The id base that the next `terms` frame has to state (P3 2.1).
+    next_id: u128,
     /// The inner frame of the sealed frame just judged, when it is not read.
     unread: Option<UnreadInner>,
 }
@@ -611,8 +552,8 @@ impl Opening<'_, '_> {
         ordinal: u64,
     ) -> SealedOutcome {
         let limits = InnerLimits {
-            registry: state.registry,
-            reader: state.reader,
+            versions: state.versions,
+            next_id: state.next_id,
             decoded_bytes_per_frame: self.decoded_bytes_per_frame,
             budget: self.payload_budget,
             ordinal,
@@ -646,15 +587,22 @@ impl Opening<'_, '_> {
                 });
                 SealedOutcome::NotOpened(NotOpened::PayloadCapacity)
             }
-            Err(InnerStop::DeepPayload(unread)) => {
-                state.unread = Some(unread);
+            Err(stop @ (InnerStop::NestingDepth | InnerStop::DeepPayload(_))) => {
+                if let InnerStop::DeepPayload(unread) = stop {
+                    state.unread = Some(unread);
+                }
                 state.findings.push(SealedFinding {
                     count: Some(NESTING_REFUSED_DEPTH),
-                    ..at_item(EXCEEDS_CAPACITY, NESTING_DEPTH)
+                    ..at_item(EXCEEDS_CAPACITY, NESTING_DEPTH).at_step(PAYLOAD_STEP)
                 });
                 SealedOutcome::NotOpened(NotOpened::PayloadCapacity)
             }
             Err(InnerStop::UnknownCodec(codec)) => {
+                state.findings.push(SealedFinding {
+                    subject: Some((CODEC_SUBJECT, codec)),
+                    item: false,
+                    ..at_item(UNKNOWN_ENUMERATION_VALUE, UNKNOWN_CODEC).at_step(PAYLOAD_STEP)
+                });
                 SealedOutcome::NotOpened(NotOpened::UnknownCodec(codec))
             }
             Err(InnerStop::UnknownValue(unread)) => {
@@ -672,14 +620,15 @@ fn clear_content(
     table: usize,
     ordinal: u64,
 ) -> Result<(usize, [u8; 32]), u64> {
-    let fields = whole_array(envelope.content, sealed_content)?;
-    let [key_index, claimed, sv] = fields.as_slice() else {
-        return Err(WRONG_LENGTH);
+    let read = || {
+        let mut record = Decoder::new(envelope.content, 0);
+        record.record(3)?;
+        let fields = (record.uint()?, record.uint()?, *record.fixed::<32>()?);
+        record.end()?;
+        Ok(fields)
     };
-    let (Some(key_index), Some(claimed)) = (uint(key_index), uint(claimed)) else {
-        return Err(WRONG_TYPE);
-    };
-    let sv = bytes32(sv)?;
+    let (key_index, claimed, sv) =
+        read().map_err(|error: HeaderError| malformed_code(error.reason))?;
     if !matches!(envelope.storage, Storage::Plain) {
         return Err(FORBIDDEN_COMBINATION);
     }
@@ -748,9 +697,11 @@ impl SegmentOpening {
                 resolved: HashMap::new(),
                 under: frames_under(&segment.frames),
                 findings: Vec::new(),
-                registry,
-                reader,
-                newer: registry > reader,
+                versions: Versions {
+                    segment: registry,
+                    reader,
+                },
+                next_id: 0,
                 unread: None,
             },
             sealed_indexes: Vec::new(),
@@ -775,9 +726,7 @@ impl SegmentOpening {
         let outcome = match frame.frame_type {
             _ if self.stop.stopped() => None,
             Some(KEYS) => {
-                let following = segment.frames[at + 1..]
-                    .iter()
-                    .find(|next| !next.transparent);
+                let following = following_item(&segment.frames[at..]);
                 keys_outcome(&mut self.state, frame, &self.sealed_indexes, following)
             }
             Some(SEALED) => {
@@ -793,6 +742,7 @@ impl SegmentOpening {
         segment.frames[at].sealed = outcome;
         segment.frames[at].unread = self.state.unread.take();
         self.stop.observe(&segment.frames[at]);
+        self.state.next_id = self.stop.base();
         Ok(())
     }
 
@@ -808,8 +758,8 @@ impl SegmentOpening {
 /// frame, a sealed `blob` member or an entry of a sealed `recipe` or `value` member of the segment
 /// names its digest. Only the units of a folded frame are judged (P7 `R14`).
 fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
-    let folded = before_stop(&segment.frames, state.newer);
-    let mut referenced = named_units(folded, state.newer);
+    let folded = before_stop(&segment.frames, state.versions.newer());
+    let mut referenced = named_units(folded, state.versions.newer());
     referenced.extend(
         folded
             .iter()
@@ -890,7 +840,13 @@ fn keys_outcome(
     sealed_indexes: &[u64],
     following: Option<&WireFrame<'_>>,
 ) -> Option<SealedOutcome> {
-    match judge_keys(frame, state.newer, &state.table, sealed_indexes, following) {
+    match judge_keys(
+        frame,
+        state.versions.newer(),
+        &state.table,
+        sealed_indexes,
+        following,
+    ) {
         Verdict::Unjudged => None,
         Verdict::Refused(reason) => {
             state.findings.push(SealedFinding::at_item(

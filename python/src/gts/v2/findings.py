@@ -291,6 +291,8 @@ def _step(code: str, reason: str | None) -> int:
     if code == "index_claim_failed":
         return _CLAIM_STEPS.get(str(reason), _STEPS[code])
     if code == "unknown_enumeration_value" and reason == "unknown_item_kind":
+        # The items step (R4) judges an item's kind. An unknown frame type of an
+        # envelope states that step where it is found.
         return ITEMS_STEP
     if code == "missing_dependency":
         return _MISSING_STEPS.get(str(reason), _STEPS[code])
@@ -482,8 +484,9 @@ def frame_findings(
             found.append(
                 _record("damaged_frame", reason, frame.position, offset, length)
             )
-        refused = frame.payload.state == "unchecked" and not frame.payload.inherited
-        if refused and reason in _PAYLOAD_SIZE:
+        # A reference repeats the outcome of its target and not its finding (P1-40c).
+        own = frame.payload.state == "unchecked" and not frame.payload.inherited
+        if own and reason in _PAYLOAD_SIZE:
             found.append(
                 FindingRecord(
                     FINDING_CODES["exceeds_capacity"],
@@ -495,7 +498,7 @@ def frame_findings(
                     step=_step("exceeds_capacity", reason),
                 )
             )
-        if refused and reason == "unknown_codec":
+        if own and reason == "unknown_codec":
             # The codec is the subject, and the payload check (R7) judges it.
             codec = frame.payload.codec
             if codec is None:

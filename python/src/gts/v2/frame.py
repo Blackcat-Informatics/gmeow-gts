@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Frame envelope, identity and stored bytes (P1 §§3.1–3.3, 4.2, 5.3)."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import cbor2
@@ -205,12 +205,19 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         decoder.bytes(32)
         decoder.record(2)
         decoder.record(2)
-        decoder.uint()
-        decoder.bytes(32)
-        decoder.uint()
-        decoder.uint()
+        algorithm = decoder.uint()
+        decoder.bytes(32 if algorithm == 1 else None)
         decoder.uint()
         decoder.uint()
+        decoder.uint()
+        decoder.uint()
+        return
+    if (
+        frame_type in (_SNAPSHOT, _CERTIFICATION)
+        and known is not None
+        and known >= frame_type
+    ):
+        decoder.record(0)
         return
     if frame_type == _EXECUTABLE and known is not None and known >= frame_type:
         decoder.record(1)
@@ -224,7 +231,7 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
     if frame_type == _STRING_INDEX and known is not None and known >= frame_type:
         decoder.record(6)
         decoder.uint()
-        decoder.option(decoder.uint)
+        _option_shape(decoder, decoder.uint)
         decoder.record(2)
         algorithm = decoder.uint()
         decoder.bytes(32 if algorithm == 1 else None)
@@ -301,14 +308,14 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
             case "d":
                 decoder.bytes(32)
             case "m":
-                _media_type_shape(decoder)
+                _option_shape(decoder, decoder.text)
             case "n":
                 decoder.record(2)
                 algorithm = decoder.uint()
                 decoder.bytes(32 if algorithm == 1 else None)
 
 
-def _media_type_shape(decoder: _Decoder) -> None:
+def _option_shape(decoder: _Decoder, value: Callable[[], object]) -> None:
     start = decoder.offset
     length = decoder.array()
     if length == 0:
@@ -318,7 +325,7 @@ def _media_type_shape(decoder: _Decoder) -> None:
         if length != tag:
             raise FrameError("wrong_length", start)
         if tag == 2:
-            decoder.text()
+            value()
     else:
         # The content phase judges the tag. Its raw value participates in
         # the link even when this reader does not recognize it.

@@ -107,11 +107,34 @@ GtsV2PayloadCursor >> skip: length [
 
 { #category : #parsing }
 GtsV2PayloadCursor >> readDigest [
+	^ self readBytesOfSize: 32
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readBytesOfSize: size [
+	"Reads a byte string of the size and answers the position of its first byte."
 	| start |
-	(self readHead: 2) = 32 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	(self readHead: 2) = size ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	start := offset.
-	self skip: 32.
+	self skip: size.
 	^ start
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readByteString [
+	"Reads a byte string and answers its bytes."
+	| length start |
+	length := self readHead: 2.
+	start := offset.
+	self skip: length.
+	^ walker bytes copyFrom: start to: offset - 1
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readByteStringOfSize: size [
+	| start |
+	start := self readBytesOfSize: size.
+	^ walker bytes copyFrom: start to: offset - 1
 ]
 
 { #category : #parsing }

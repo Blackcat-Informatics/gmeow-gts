@@ -77,11 +77,18 @@ export function classifyOpaque(
         const type = frame.frameType;
         if (type === PARITY && !frame.futureGeometry) continue;
         const wire = wireReasons(frame);
+        // A transparent frame with a broken link is not interpreted, and nothing else is wrong
+        // with it (P1 3.1).
+        const passed =
+            frame.transparent &&
+            frame.link.state === "broken" &&
+            wire.size === 0;
         const opaque =
             type === undefined ||
             type === 0n ||
             ((!("frame" in frame.envelope) || (type !== 17n && type !== 18n)) &&
-                decodedOf(frame) === undefined) ||
+                decodedOf(frame) === undefined &&
+                !passed) ||
             opaqueByContent.has(frame.position);
         if (!opaque) continue;
         const found = new Set([

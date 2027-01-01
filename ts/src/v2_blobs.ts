@@ -138,7 +138,7 @@ export function judgeBlobFrame(
 function optionText(cursor: RdfCursor): string | undefined {
     const arity = cursor.array();
     requireRdf(arity > 0n, "wrong_length");
-    const option = cursor.code(2n);
+    const option = cursor.optionTag();
     requireRdf(arity === BigInt(option), "wrong_length");
     if (option === 1) return undefined;
     const text = cursor.body(3);

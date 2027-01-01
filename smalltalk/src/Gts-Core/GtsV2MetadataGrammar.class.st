@@ -16,6 +16,25 @@ GtsV2MetadataGrammar class >> on: bytes registry: registry reader: reader [
 		yourself
 ]
 
+{ #category : #'instance creation' }
+GtsV2MetadataGrammar class >> on: bytes refusedAt: position registry: registry reader: reader [
+	"As on:registry:reader:, where a read of the byte at the one-based position or a later byte signals a GtsV2FramingError with the reason nesting_depth. A nil position applies no nesting bound."
+	^ (self on: bytes registry: registry reader: reader)
+		cursor: (GtsV2PayloadCursor on: bytes refusedAt: position);
+		yourself
+]
+
+{ #category : #checking }
+GtsV2MetadataGrammar class >> check: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+	"The rules of a certification (20), summary (22) or executable (24) frame that need no other item of its segment, in the order of its bytes. GtsV2MetadataAdmission judges the rest."
+	| grammar |
+	grammar := self on: bytes refusedAt: position registry: registry reader: reader.
+	type = 20 ifTrue: [ ^ grammar certificationAt: nil ].
+	type = 22 ifTrue: [ ^ grammar summary ].
+	(self on: content encodedBytes registry: registry reader: reader) executableContent.
+	grammar executable
+]
+
 { #category : #private }
 GtsV2MetadataGrammar >> uint [
 	^ cursor readHead: 0
@@ -89,7 +108,7 @@ GtsV2MetadataGrammar >> summaryContentBefore: position from: admittedEnd [
 
 { #category : #summary }
 GtsV2MetadataGrammar >> summary [
-	"P5 4.5: one or two entries in strictly increasing order of their kind. Answers the claims { range or nil. membership or nil }."
+	"P5 4.5: one or two entries in strictly increasing order of their kind. An entry is a variant: its kind is read before its length is judged (P1-9). Answers the claims { range or nil. membership or nil }."
 	| count previous claims |
 	claims := Array new: 2.
 	cursor bytes size > 65536 ifTrue: [ self fail: 'out_of_range' ].
@@ -97,9 +116,11 @@ GtsV2MetadataGrammar >> summary [
 	(count between: 1 and: 2) ifFalse: [ self fail: 'wrong_length' ].
 	previous := 0.
 	count timesRepeat: [
-		| kind |
-		cursor requireArray: 3.
+		| size kind |
+		size := cursor readHead: 4.
+		size = 0 ifTrue: [ self fail: 'wrong_length' ].
 		kind := self code: 2.
+		size = 3 ifFalse: [ self fail: 'wrong_length' ].
 		kind <= previous ifTrue: [ self fail: 'unordered_or_repeated' ].
 		previous := kind.
 		self code: 2.
@@ -371,7 +392,7 @@ GtsV2MetadataGrammar >> grants [
 
 { #category : #certification }
 GtsV2MetadataGrammar >> certificationAt: headerOffset [
-	"P11 1.1, steps 1 to 3: the decoded limit, then the payload in the order of its bytes, with the statement decoded at its field. The contents of the signature, token and CRL strings are opaque."
+	"P11 1.1, steps 1 to 3: the decoded limit, then the payload in the order of its bytes, with the statement decoded at its field. The contents of the signature, token and CRL strings are opaque. A nil offset leaves the rules that need it unjudged."
 	| policy count timestamped |
 	cursor bytes size > 1048576 ifTrue: [ self fail: 'out_of_range' ].
 	cursor requireArray: 4.
@@ -391,7 +412,7 @@ GtsV2MetadataGrammar >> certificationAt: headerOffset [
 { #category : #certification }
 GtsV2MetadataGrammar >> statementAt: headerOffset [
 	"The statement of a certification whose carrier header stands at an offset. Answers its policy, which is also the number of its hash and signer rows (P11 section 2)."
-	| revision policy sequence |
+	| revision policy sequence prefix |
 	cursor requireArray: 10.
 	self text = 'gts2 certification' asByteArray ifFalse: [ self fail: 'forbidden_combination' ].
 	revision := self uint.
@@ -401,12 +422,13 @@ GtsV2MetadataGrammar >> statementAt: headerOffset [
 	self octetsOfSize: 32.
 	self textUpTo: 255.
 	sequence := self uintFrom: 1 to: nil.
-	(policy = 1 and: [ sequence > 1 ]) ifTrue: [ self fail: 'forbidden_combination' ].
 	(self option: [ self previousCarrierBefore: headerOffset ]) = (sequence > 1)
 		ifFalse: [ self fail: 'forbidden_combination' ].
-	self uint = headerOffset ifFalse: [ self fail: 'inconsistent_counts' ].
+	prefix := self uint.
+	(headerOffset isNil or: [ prefix = headerOffset ]) ifFalse: [ self fail: 'inconsistent_counts' ].
 	2 timesRepeat: [ self rowsFor: policy ].
 	cursor requireEnd.
+	(policy = 1 and: [ sequence > 1 ]) ifTrue: [ self fail: 'forbidden_combination' ].
 	^ policy
 ]
 
@@ -416,7 +438,7 @@ GtsV2MetadataGrammar >> previousCarrierBefore: headerOffset [
 	cursor requireArray: 4.
 	offset := self uint.
 	length := self uintFrom: 1 to: nil.
-	offset + length > headerOffset ifTrue: [ self fail: 'out_of_range' ].
+	(headerOffset notNil and: [ offset + length > headerOffset ]) ifTrue: [ self fail: 'out_of_range' ].
 	2 timesRepeat: [ self octetsOfSize: 64 ]
 ]
 

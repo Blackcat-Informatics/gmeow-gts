@@ -13,6 +13,7 @@ import {
     STRUCTURAL_INDEX,
     type Frame,
 } from "./v2_frame.js";
+import { depthRefusal, NESTING_LIMIT } from "./v2_framing.js";
 import {
     decodeClaim,
     readIndexPayload,
@@ -130,10 +131,16 @@ function commitContent(
         : undefined;
 }
 
+/**
+ * The content and the payload of a closing index whose link holds. A payload that its own depth
+ * refuses is given up to its first item deeper than the nesting limit, with that offset.
+ */
 function indexBytes(
     frame: PrefixFrame,
     version: bigint,
-): { content: Uint8Array; payload: Uint8Array } | undefined {
+):
+    | { content: Uint8Array; payload: Uint8Array; refusedAt?: number }
+    | undefined {
     if (!("frame" in frame.envelope)) return undefined;
     const decoded = frame.envelope.frame;
     if (
@@ -142,10 +149,48 @@ function indexBytes(
     ) {
         return undefined;
     }
+    const { content } = decoded;
     const state = frame.payload.state;
-    return state.kind === "verified"
-        ? { content: decoded.content, payload: state.decoded }
-        : undefined;
+    if (state.kind === "verified") {
+        return { content, payload: state.decoded };
+    }
+    if (state.kind !== "unchecked" || state.decoded === undefined) {
+        return undefined;
+    }
+    const refusedAt = depthRefusal(state.decoded, NESTING_LIMIT);
+    if (refusedAt === undefined) return undefined;
+    return {
+        content,
+        payload: state.decoded.subarray(0, refusedAt),
+        refusedAt,
+    };
+}
+
+/**
+ * Whether the payload of the index `frame`, in a segment of registry version `registry`, fails
+ * before its first item deeper than the nesting limit when the fold has stopped before it. A later
+ * code is then read past (P5 4.3). The wire read knows only the stop of a clear frame, and the
+ * content phase knows every other one.
+ */
+export function indexFailsAfterStop(
+    frame: PrefixFrame,
+    registry: bigint,
+    reader: bigint,
+): boolean {
+    const version = reader < registry ? reader : registry;
+    const bytes = indexBytes(frame, version);
+    if (bytes === undefined) return false;
+    const read = readIndexPayload(
+        bytes.payload,
+        { newer: registry > reader, version, reader, stopped: true },
+        [],
+        frame.frameType === STRUCTURAL_INDEX,
+    );
+    return (
+        !read.ok &&
+        read.kind === "malformed" &&
+        (bytes.refusedAt === undefined || read.error.offset < bytes.refusedAt)
+    );
 }
 
 function lastWhere(
@@ -296,7 +341,15 @@ export function checkPrefixes(
                         offset: read.offset,
                     };
                 }
-                indexes.push({ position, outcome });
+                // Beside a refusal for depth only a failure before the refused item counts (P1
+                // 6.3a, "Shallow findings").
+                if (
+                    bytes.refusedAt === undefined ||
+                    (outcome.kind === "malformed_payload" &&
+                        outcome.error.offset < bytes.refusedAt)
+                ) {
+                    indexes.push({ position, outcome });
+                }
             }
             if (index < lastIndex) {
                 indexRegistry.stopped ||= frame.unknownTypeStopsFold;

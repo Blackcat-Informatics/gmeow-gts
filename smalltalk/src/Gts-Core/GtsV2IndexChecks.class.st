@@ -137,7 +137,7 @@ GtsV2IndexChecks >> readFrameType [
 
 { #category : #private }
 GtsV2IndexChecks >> readGraph [
-	"The graph name of a directory entry: the id of a named graph, -1 for the default graph and -2 for a kind that the reader does not know, whose fields are passed over after a stop."
+	"The graph name of a directory entry: the id of a named graph, -1 for the default graph and -2 for a kind that the reader does not know, which equals no graph. Such a kind is read past with its fields only after the end of the fold (P2-62, P5 4.3)."
 	| graph count tag |
 	afterStop ifFalse: [
 		graph := -1.

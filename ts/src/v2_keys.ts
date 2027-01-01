@@ -33,6 +33,8 @@ export interface SealFinding {
     length?: number;
     /** The subject of a finding that names a value, such as the frame type of `unsupported_critical`. */
     subject?: { kind: "frame_type" | "codec"; code: bigint };
+    /** The step of reading that gives the finding, when it is not the one of its code (P7 3). */
+    step?: number;
 }
 
 /** A recipient entry that the rules of P8 9.3 admit, with the fields of P8 9.2. */

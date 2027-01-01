@@ -82,7 +82,7 @@ func envelopeHolds(f *Frame) bool { return f.Malformed == "" || f.Malformed == C
 // malformed_value. An item has one at most, the first, so the content phase adds no second
 // (P1-9).
 func (f *Frame) refusedBeforeContent() bool {
-	return f.Malformed == CodecConstraint || !envelopeSound(f)
+	return f.Malformed != ""
 }
 
 // payloadRefused reports whether a capacity refused the payload of the frame.
@@ -152,6 +152,8 @@ type segmentFold struct {
 	sealedSegment        bool
 	// wholeSegment is true when the segment holds every item that the read found in it.
 	wholeSegment bool
+	// ordinary is the position of the frame being judged among the ordinary frames.
+	ordinary uint64
 	// strings admits the string indexes of the segment; it is nil below registry 3.
 	strings *stringIndexStore
 	// ownsClaims is true when the claims of the segment have a dictionary of their own. A
@@ -218,6 +220,8 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 	}
 	frameOrdinal := r.counted
 	wire := wireFrame.frame
+	r.ordinary = frameOrdinal
+	r.settle(wire)
 	if !wire.Transparent && wire.EffectiveID != nil {
 		r.counted++
 	}
@@ -235,7 +239,7 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 			if b.work.stopped != nil {
 				return b.work.stopped
 			}
-			r.opened.record(s, wireFrame.position, outcome)
+			r.opened.record(s, wireFrame.position, r.settleSealed(outcome))
 		}
 	}
 	return r.foldDecided(wireFrame, frameOrdinal)
@@ -500,7 +504,7 @@ func (r *segmentFold) addGraph(position int, frame graphFrame, cutoff idBound) {
 func (r *segmentFold) admitFrame(position int, f *Frame, note func(OpaqueReason)) {
 	b, out := r.build, r.out
 	newer := r.segment.Opener.Registry > b.registry
-	decoded, ordinary := f.Payload.Decoded, uint64(r.strings.ordinary)
+	decoded, ordinary := f.Payload.Decoded, r.ordinary
 	var failure *contentFailure
 	at := r.nameable(position)
 	// A lost item leaves the claims after it unverified, also with no frame between them.
@@ -517,13 +521,13 @@ func (r *segmentFold) admitFrame(position int, f *Frame, note func(OpaqueReason)
 		}
 	case summaryType:
 		var claims summaryClaims
-		if claims, failure = r.covered.checkSummary(f.Content, decoded, ordinary, newer); failure == nil {
+		if claims, failure = r.covered.checkSummary(f.Content, decoded, f.DecodedLength, ordinary, newer); failure == nil {
 			failed = r.strings.claims.compareSummary(position, claims, &at)
 		}
 	case statePageType:
 		failure = checkStatePage(f.Content, uint64(len(decoded)), newer)
 	case executableType:
-		failure = checkExecutable(f.Content, decoded, newer)
+		failure = checkExecutable(f.Content, decoded, f.DecodedLength, newer)
 	case stringIndexType:
 		var index *stringIndex
 		if index, failure = r.strings.admit(position, *f.EffectiveID, f.Content, decoded, newer, at.doubt); failure == nil && index.status == StringIndexContradicts {

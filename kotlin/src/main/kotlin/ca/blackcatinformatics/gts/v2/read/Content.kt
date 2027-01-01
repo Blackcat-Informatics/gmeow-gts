@@ -198,9 +198,7 @@ private class ContentReader(
         val segmentScan = SegmentScan(data, segment, ordinal, capacity, foldFindings, options.registryVersion.toULong())
         val outcomes = progress.outcomes
         val content = forwardWork?.readSegment(segmentScan, early?.lastCommit ?: 0, progress)
-            ?: readForwardSegment(segmentScan, formed, checkNotNull(early).lastCommit, opened) { at, frame, stopped ->
-                opening?.frame(at, frame, stopped)
-            }
+            ?: readSegmentContent(segmentScan, formed, checkNotNull(early).lastCommit, opening)
         if (deferred) segment.parity = checkParity(data, segment, wire.payloadBudget, true, options.registryVersion.toULong()).first
         val scan = early ?: commits(segment, ordinal, identifier.bytes, capacity.storedBytesPerFrame, findings)
         if (scan.lastCommit != 0) {
@@ -255,13 +253,11 @@ private class ContentReader(
             val position = frame.position
             val offset = segment.items[position].offset
             val inner = opened.inner[position]
-            if ((inner ?: frame).frameType == 7uL) {
-                if (position in folded) {
-                    foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(position)
-                    if (inner == null) foldedSuppressItems.add(offset)
-                }
+            if ((inner ?: frame).frameType == 7uL && position in folded) {
+                foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(position)
+                if (inner == null) foldedSuppressItems.add(offset)
             }
-            // A sealed frame is folded when it is opened and the fold does not leave it opaque (P8 7.2).
+            // A sealed frame is folded, whatever its inner type, when it is opened and the fold does not leave it opaque (P8 7.2).
             if (frame.frameType == SEALED_FRAME && position !in content.opaquePositions && (inner != null || position in opened.members)) {
                 foldedSealedItems.add(offset)
             }
@@ -360,11 +356,7 @@ private class ContentReader(
         // P1: an input of zero bytes gives the finding `empty_input`, with no subject.
         if (decision == Dispatch.EMPTY_INPUT) findings.add(ContentFinding(null, null, "empty_input"))
         val limit = wire.itemLimitOffset
-        val refused = wire.depthOffset
-        if (refused != null) {
-            // P1 6.3a, form 1: the terminal finding of the file is one byte at the refusal point.
-            findings.add(ContentFinding(null, null, "exceeds_capacity", "nesting_depth", NESTING_REFUSED_DEPTH.toULong(), refused, 1))
-        } else if (decision == Dispatch.ITEM_COUNT) {
+        if (decision == Dispatch.ITEM_COUNT) {
             // The item limit stops the read before its first item: the input is refused.
             findings.add(ContentFinding(null, null, "exceeds_capacity", "item_count", 1uL, 0, data.size))
         } else if (limit != null) {
@@ -372,10 +364,15 @@ private class ContentReader(
             // the limit and gives the bytes left.
             findings.add(ContentFinding(null, null, "exceeds_capacity", "item_count", capacity.itemsPerRead + 1uL, limit, data.size - limit))
         }
+        // A refusal in the wire framing is the terminal finding of the file: one byte at the refused item, count 1025
+        // (P1 6.3a, form 1), found by framing (R2).
+        wire.depthRefusal?.let {
+            findings.add(ContentFinding(null, null, "exceeds_capacity", "nesting_depth", NESTING_REFUSED_DEPTH.toULong(), it, 1, step = 2))
+        }
         // The failed read stands in the file's list with the range asked for (P1 P1-73).
         wire.readFailure?.let { findings.add(ContentFinding(null, null, "read_failed", offset = it.offset, length = it.length)) }
         val firstItem = wire.opening.firstItem
-        if (firstItem != null && decision is Dispatch) {
+        if (firstItem != null && decision is Dispatch && decision != Dispatch.NESTING_DEPTH) {
             // P2 `not_this_format` and `unsupported_generation`: the first item is the finding's subject, at offset 0
             // with its byte length.
             findings.add(ContentFinding(null, null, decision.text, offset = firstItem.offset, length = firstItem.end - firstItem.offset))

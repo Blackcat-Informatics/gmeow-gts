@@ -1,0 +1,53 @@
+{
+  "theme": true,
+  "atlas": {
+    "roles": [
+      "Companion"
+    ],
+    "pages": [
+      "concepts",
+      "docs/v2/P2.md"
+    ],
+    "kinds": [
+      "diagram",
+      "grammar",
+      "assignment",
+      "term"
+    ]
+  },
+  "research": [
+    {
+      "label": "Study observations",
+      "id": "study/study.md#findings",
+      "note": "Open independent annotations to compare Go and Python."
+    },
+    {
+      "label": "results.json",
+      "id": "assets#study/results.json"
+    },
+    {
+      "label": "prefix-results.json",
+      "id": "assets#study/prefix-results.json"
+    },
+    {
+      "label": "contrasts.json",
+      "id": "assets#study/contrasts.json"
+    },
+    {
+      "label": "go.jsonl",
+      "id": "assets#study/go.jsonl"
+    },
+    {
+      "label": "python.json",
+      "id": "assets#study/python.json"
+    },
+    {
+      "label": "prefix-go.jsonl",
+      "id": "assets#study/prefix-go.jsonl"
+    },
+    {
+      "label": "prefix-python.json",
+      "id": "assets#study/prefix-python.json"
+    }
+  ]
+}

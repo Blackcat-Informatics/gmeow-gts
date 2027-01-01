@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'sealingBreach', 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'valueRegistry', 'admission', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward', 'profileClaims', 'profileItems', 'blobFindings', 'blobLengths', 'sources', 'claimVerdicts' ],
+	#instVars : [ 'sealingBreach', 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'admission', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward', 'profileClaims', 'profileItems', 'blobFindings', 'blobLengths', 'sources', 'claimVerdicts' ],
 	#category : #'Gts-Core'
 }
 
@@ -20,6 +20,7 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	itemLimit := budget ifNil: [ 0 ] ifNotNil: [ budget itemLimit ].
 	termBudget := budget copy.
 	openers := GtsV2OpenerResults on: bytes limit: (budget ifNil: [ 0 ] ifNotNil: [ budget readLimit ]).
+	budget ifNotNil: [ readerRegistry := budget registryVersion ].
 	openers readerRegistry: (budget ifNil: [ 1 ] ifNotNil: [ budget registryVersion ]).
 	fileFindings := OrderedCollection new.
 	segmentFacts := OrderedCollection new.
@@ -269,17 +270,6 @@ GtsV2WireFindings >> readerRegistry [
 ]
 
 { #category : #accessing }
-GtsV2WireFindings >> valueRegistry [
-	"The registry version by which the values of content records and payloads are judged: that of the reader, also in the replay of a sealed read, whose stand-in frames need a newer segment."
-	^ valueRegistry ifNil: [ self readerRegistry ]
-]
-
-{ #category : #accessing }
-GtsV2WireFindings >> valueRegistry: aVersion [
-	valueRegistry := aVersion
-]
-
-{ #category : #accessing }
 GtsV2WireFindings >> readerRegistry: aVersion [
 	readerRegistry := aVersion
 ]
@@ -423,7 +413,7 @@ GtsV2WireFindings >> framingStoppedAt: offset reason: reason [
 
 { #category : #observing }
 GtsV2WireFindings >> observe: event [
-	| validCommit judged |
+	| validCommit judged depthFailure |
 	event startsSegment ifTrue: [
 		self finishSegmentAt: event offset.
 		segmentStart := event offset.
@@ -456,7 +446,7 @@ GtsV2WireFindings >> observe: event [
 		stringIndexes := (event opener notNil and: [ event effectiveIdentifier notNil and: [
 			event opener registry >= 3 and: [ self readerRegistry >= 3 ] ] ])
 			ifTrue: [ (GtsV2StringIndexStore segment: segmentOrdinal) registry: event opener registry reader: self readerRegistry; yourself ].
-		admission := GtsV2MetadataAdmission openedBy: event reader: self valueRegistry.
+		admission := GtsV2MetadataAdmission openedBy: event reader: self readerRegistry.
 		sources := admission ifNotNil: [ GtsV2SourceRecords segment: segmentOrdinal ].
 		(claimVerdicts ifNil: [ claimVerdicts := OrderedCollection new ]) add: OrderedCollection new.
 		stringIndexes ifNotNil: [ (allStringIndexes ifNil: [ allStringIndexes := OrderedCollection new ]) add: stringIndexes ].
@@ -495,15 +485,19 @@ GtsV2WireFindings >> observe: event [
 	contents last at: #events ifPresent: [ :kept | kept add: event ].
 	(event frame notNil and: [ event effectiveIdentifier notNil ]) ifTrue: [
 		identifierLists last add: { event effectiveIdentifier. event frameType = 14. event link = #broken } ].
+	depthFailure := self settleDepthOf: event.
 	event frame
 		ifNil: [
 			(#(opaque unchecked) includes: event kind) ifTrue: [ leftOut := leftOut + 1 ].
 			self recordNonFrame: event ]
 		ifNotNil: [ self recordFrame: event ].
+	depthFailure ifNotNil: [
+		event typedFailure: depthFailure.
+		self addMalformed: depthFailure to: event ].
 	(event frame notNil and: [ event link = #broken and: [ event frame isTransparent not ] ])
 		ifTrue: [ hiddenTermsBefore := termChecks nextId ].
 	event frameType = 15 ifTrue: [ self recordIndexClaimOf: event ].
-	sealingBreach observe: event at: position reader: self valueRegistry.
+	sealingBreach observe: event at: position reader: self readerRegistry.
 	judged := self judgeContentOf: event.
 	self compareClaimsOf: event.
 	admission ifNotNil: [ admission observe: event ].
@@ -528,6 +522,47 @@ GtsV2WireFindings >> observe: event [
 	(headerIdentifier notNil and: [ event kind = #frame and: [ event frame isTransparent not ] ]) ifTrue: [
 		(segmentFacts last at: #signatureEvents ifAbsentPut: [ OrderedCollection new ])
 			add: { GtsV2WireEvent new initializeSignatureFrom: event. position. validCommit } ]
+]
+
+{ #category : #'nesting bound' }
+GtsV2WireFindings >> settleDepthOf: event [
+	"Settle the outcome of a payload that holds an item deeper than the nesting bound, for which the wire read
+	recorded a provisional one (P1 6.3a): the refusal stands unless the content record or the typed grammar
+	fails first, judged with the final link, the count of the terms before the frame and the state of the
+	fold. Answers the reason of that failure, or nil."
+	| payload reason |
+	(event frame isNil or: [ event payload isNil ]) ifTrue: [ ^ nil ].
+	payload := event payload.
+	event undoTypedFailure.
+	payload followsTarget ifTrue: [ payload followTarget ].
+	payload deepBytes ifNil: [ ^ nil ].
+	reason := self typedFailureBeforeDepthOf: event.
+	reason ifNil: [
+		payload refuseDepth.
+		^ nil ].
+	reason == #closed ifTrue: [ reason := nil ].
+	payload failTyped: reason.
+	^ reason
+]
+
+{ #category : #'nesting bound' }
+GtsV2WireFindings >> typedFailureBeforeDepthOf: event [
+	"The typed failure that stands before the refusal of a deep item, #closed for a payload that stands verified without a finding of its own here, or nil. A payload whose typed content is not judged keeps its refusal: a malformed envelope, a broken link, or a stopped fold, which an index is judged after (P5 4.3). A rule that needs the items before the frame stands where its part puts it, before the grammar of the payload."
+	| bytes position outcome |
+	(event problem notNil or: [ event link = #broken or: [ foldStopped and: [ event isIndex not ] ] ]) ifTrue: [ ^ nil ].
+	bytes := event payload deepBytes.
+	position := GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: bytes.
+	(admission notNil and: [ admission judges: event ]) ifTrue: [
+		outcome := admission outcomeOf: event payload: bytes refusedAt: position.
+		^ outcome == #unknown ifFalse: [ outcome ] ].
+	event afterStop: foldStopped.
+	^ event typedFailureIn: bytes before: position reader: self readerRegistry base: termChecks nextId
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addMalformed: reason to: event [
+	"A violation of the content record or the payload of a frame, which the part that defines its type judges."
+	self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event
 ]
 
 { #category : #observing }
@@ -610,25 +645,25 @@ GtsV2WireFindings >> contentOutcomeOf: event [
 	| type |
 	type := event frameType.
 	((type between: 2 and: 7) or: [ type = 13 ])
-		ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self valueRegistry ].
+		ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry ].
 	type = 12 ifTrue: [
 		^ GtsV2WireEvent outcomeOf: [
 			| algorithm |
 			algorithm := ((event frame content fields: 3) next fields: 2) next uint.
 			algorithm = 1 ifFalse: [
-				GtsV2UnknownContentCode signalCode: algorithm segment: event segmentRegistry reader: self valueRegistry introduced: 0 ].
+				GtsV2UnknownContentCode signalCode: algorithm segment: event segmentRegistry reader: self readerRegistry introduced: 0 ].
 			nil ] before: nil ].
-	(event isIndex and: [ event segmentRegistry > self valueRegistry ]) ifTrue: [
+	(event isIndex and: [ event segmentRegistry > self readerRegistry ]) ifTrue: [
 		"The checks of the claims report every violation of the payload of an index; a frame type that the reader does not know leaves no claim to check (P2-62)."
-		(event typedOutcomeIn: event payload decoded before: nil reader: self valueRegistry) == #unknown ifFalse: [ ^ nil ].
+		(event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry) == #unknown ifFalse: [ ^ nil ].
 		indexClaims removeKey: event offset ifAbsent: [  ].
 		^ #unknown ].
 	admission ifNil: [ ^ nil ].
-	type = 19 ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self valueRegistry ].
+	type = 19 ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry ].
 	type = GtsV2StatePageFrame frameType ifTrue: [
 		^ GtsV2WireEvent outcomeOf: [
 			GtsV2StatePageFrame check: event frame content length: event frame payload sealedDecodedLength
-				registry: event segmentRegistry reader: self valueRegistry.
+				registry: event segmentRegistry reader: self readerRegistry.
 			nil ] before: nil ].
 	^ (admission judges: event) ifTrue: [ admission outcomeOf: event ]
 ]
@@ -683,7 +718,7 @@ GtsV2WireFindings >> recordSealedTermsOf: event [
 	sealed := self sealedFrameAt: segmentOrdinal position: position.
 	(sealed notNil and: [ sealed isResolved and: [ sealed inner innerType = 1 ] ]) ifFalse: [ ^ self ].
 	inner := event frame sealedInnerType: 1 content: sealed inner content critical: true.
-	newer := event segmentRegistry > self valueRegistry.
+	newer := event segmentRegistry > self readerRegistry.
 	base := termChecks nextId.
 	terms := GtsV2TermsContent read: inner content expecting: base newer: newer.
 	termChecks reserve: terms.
@@ -698,9 +733,9 @@ GtsV2WireFindings >> recordSealedTermsOf: event [
 
 { #category : #private }
 GtsV2WireFindings >> recordTermsOf: event [
-	| base terms reason finding refused termFindings payloadRead newer |
+	| base terms reason refused termFindings payloadRead newer |
 	base := termChecks nextId.
-	newer := event segmentRegistry > self valueRegistry.
+	newer := event segmentRegistry > self readerRegistry.
 	terms := GtsV2TermsContent read: event frame content expecting: base newer: newer.
 	termChecks reserve: terms.
 	foldStopped ifFalse: [ graphFrames add: { #reserve. position. (terms runs ifNil: [ #() ]) } ].
@@ -709,7 +744,7 @@ GtsV2WireFindings >> recordTermsOf: event [
 	reason := terms problem.
 	reason ifNil: [
 		"The grammar of the payload in the order of its bytes comes before the counts."
-		reason := event typedOutcomeIn: event payload decoded before: nil reader: self valueRegistry.
+		reason := event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry base: base.
 		reason == #unknown ifTrue: [ reason := #unsupported_critical ] ].
 	reason ifNil: [
 		[
@@ -730,10 +765,9 @@ GtsV2WireFindings >> recordTermsOf: event [
 			(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add:
 				(self positionalCode: code reason: nil position: position count: nil) ].
 		^ self ].
-	finding := reason asSymbol = #unsupported_critical
-		ifTrue: [ self unsupportedCritical: 1 ]
-		ifFalse: [ self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil ].
-	self addContentFinding: finding to: event
+	reason asSymbol = #unsupported_critical
+		ifTrue: [ self addContentFinding: (self unsupportedCritical: 1) to: event ]
+		ifFalse: [ self addMalformed: reason to: event ]
 ]
 
 { #category : #private }
@@ -743,13 +777,16 @@ GtsV2WireFindings >> recordBlobOf: event [
 	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
 		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
 	[ members := GtsV2BlobFold membersOfFrameType: event frameType content: event frame content
-		bytes: event payload decoded ]
-		on: GtsV2EnvelopeError
-		do: [ :error | reason := error messageText ].
+		bytes: event payload decoded newer: newerRegistry ]
+		on: GtsV2EnvelopeError, GtsV2FramingError, GtsV2UnknownContentCode
+		do: [ :error |
+			(error isKindOf: GtsV2UnknownContentCode) ifTrue: [
+				^ self addContentFinding: (self unsupportedCritical: event frameType) to: event ].
+			reason := (error isKindOf: GtsV2FramingError) ifTrue: [ 'wrong_length' ] ifFalse: [ error messageText ] ].
 	reason ifNotNil: [
 		"The commit checks report a malformed pack."
 		(event frameType = 13 and: [ claimChecks notNil ]) ifTrue: [ ^ self ].
-		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
+		^ self addMalformed: reason to: event ].
 	members do: [ :member |
 		(member first between: 1 and: 2) ifTrue: [
 			| shared |
@@ -867,7 +904,7 @@ GtsV2WireFindings >> recordRecordsOf: event [
 		on: GtsV2EnvelopeError, GtsV2FramingError
 		do: [ :error | reason := (error isKindOf: GtsV2FramingError) ifTrue: [ 'wrong_length' ] ifFalse: [ error messageText ] ].
 	reason ifNotNil: [
-		^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event ].
+		^ self addMalformed: reason to: event ].
 	headerIdentifier ifNil: [ ^ self ].
 	graphFrames add: { #records. (recordFrames add: { segmentOrdinal. position. entries. termChecks nextId.
 		hiddenTermsBefore. dictionaryInDoubt. event offset. hiddenTermsBefore }) }
@@ -1198,7 +1235,9 @@ GtsV2WireFindings >> addCommitFinding: code reason: reason position: at count: c
 		[ #malformed_value ] -> [
 			self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil ].
 		[ #declared_order_violated ] -> [
-			self positionalCode: 21 reason: nil position: at count: nil ] }.
+			self positionalCode: 21 reason: nil position: at count: nil ].
+		[ #unsupported_critical ] -> [ self unsupportedCritical: event frameType ] }.
+	code = #unsupported_critical ifTrue: [ claimSteps at: record put: 11 ].
 	code = #malformed_value ifTrue: [
 		claimSteps at: record put: 11.
 		"An index whose payload is not of its type is not checked, so no later step compares its claims (P5 4.3)."
@@ -1433,8 +1472,6 @@ GtsV2WireFindings >> typedPayload: result [
 { #category : #private }
 GtsV2WireFindings >> recordUnknownFrame: event into: records [
 	(newerRegistry and: [ event frame hasUnknownType ]) ifFalse: [ ^ self ].
-	"The replay of a sealed read compares the segment with version 1, so the version of the reader decides for a frame of the wire; a stand-in has no problem."
-	(event frame problem isNil or: [ event segmentRegistry > self valueRegistry ]) ifFalse: [ ^ self ].
 	event frame hasUnknownCriticalType
 		ifTrue: [ records add: (self unsupportedCritical: event frameType) ]
 		ifFalse: [ records add: (self unknown: 2 subject: { 2. event frameType }) ]

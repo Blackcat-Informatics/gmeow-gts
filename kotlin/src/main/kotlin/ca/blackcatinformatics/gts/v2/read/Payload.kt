@@ -6,12 +6,8 @@ package ca.blackcatinformatics.gts.v2.read
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.WireInputStream
-import ca.blackcatinformatics.gts.v2.CborField
 import ca.blackcatinformatics.gts.v2.NESTING_REFUSED_DEPTH
-import ca.blackcatinformatics.gts.v2.RegistryVersions
-import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
 import ca.blackcatinformatics.gts.v2.cborPayloadTypes
-import ca.blackcatinformatics.gts.v2.firstTypedFailure
 import com.github.luben.zstd.ZstdInputStream
 import java.io.IOException
 
@@ -34,6 +30,8 @@ enum class PayloadReason {
     DECODED_LENGTH,
     PAYLOAD_DIGEST,
     REFERENCE_TARGET,
+
+    /** An item of the decoded payload is deeper than the nesting limit (P1 6.3a). */
     NESTING_DEPTH,
     ;
 
@@ -42,20 +40,22 @@ enum class PayloadReason {
 
 /**
  * The result of looking up the target of a `stored_reference` (P1 3.1a). A [Verified] target carries its decoded bytes.
- * An [Unchecked] target carries its own reason, count and codec, which the referring frame repeats. Any other outcome of
- * the lookup is [Damaged].
+ * An [Unchecked] target carries its own outcome, which the referring frame repeats. Any other outcome of the lookup is
+ * [Damaged].
  */
 internal sealed interface ReferenceTarget {
     class Verified(val decoded: ByteString) : ReferenceTarget
 
-    class Unchecked(val reason: PayloadReason?, val count: ULong?, val codec: ULong?) : ReferenceTarget
+    class Unchecked(val payload: PayloadCheck) : ReferenceTarget
 
     data object Damaged : ReferenceTarget
 }
 
 /**
  * The outcome of a payload check. `count` is the refused size or count of a capacity refusal and
- * `codec` the codec or storage tag of an unknown codec: the subject of its finding.
+ * `codec` the codec or storage tag of an unknown codec: the subject of its finding. `refused` is the decoded payload of a
+ * provisional depth refusal, which the content phase settles (P1 6.3a, SHALLOW FINDINGS). `inherited` states that the outcome
+ * is that of the target of a `stored_reference`, whose finding stands at the target alone (P1-40c).
  */
 data class PayloadCheck(
     val state: PayloadState,
@@ -64,19 +64,21 @@ data class PayloadCheck(
     val count: ULong? = null,
     val decoded: ByteString? = null,
     val codec: ULong? = null,
-    /** The reason is that of the target of a `stored_reference`, whose finding names the refusal (P1-40c). */
+    val refused: ByteString? = null,
     val inherited: Boolean = false,
 )
 
 /**
  * The stored, decoded and cumulative byte limits for one read. Use one instance across every segment
  * and charge frames and recovery candidates in reader order. The stored check runs even when capacity
- * refuses decoding.
+ * refuses decoding. With `boundNesting`, which a reader of registry version 3 or later sets, a verified payload that is a CBOR
+ * root is refused for an item deeper than the nesting limit (P1 6.3a).
  */
 class PayloadBudget(
     private val storedBytesPerFrame: ULong,
     private val decodedBytesPerFrame: ULong,
     private val decodedBytesPerRead: ULong,
+    private val boundNesting: Boolean = false,
 ) {
     internal var forwardTrace: ForwardDecoded? = null
     var totalDecoded = 0uL
@@ -85,7 +87,7 @@ class PayloadBudget(
     var totalRefused = false
         private set
 
-    internal fun snapshot() = PayloadBudget(storedBytesPerFrame, decodedBytesPerFrame, decodedBytesPerRead).also {
+    internal fun snapshot() = PayloadBudget(storedBytesPerFrame, decodedBytesPerFrame, decodedBytesPerRead, boundNesting).also {
         it.totalDecoded = totalDecoded
         it.totalRefused = totalRefused
     }
@@ -149,7 +151,9 @@ class PayloadBudget(
         val stored = frame.checkStorage()
         if (frame.storage != null && stored != true) return false
         val checked = prepareFields(frame.payloadFields(), stored, sealed, null)()
-        return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
+        // A payload that nests too deep has passed its length and digest, which are what a repair is judged by.
+        return checked.state == PayloadState.VERIFIED || checked.refused != null ||
+            (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
     internal fun prepareInvalidEnvelope(
@@ -234,8 +238,7 @@ class PayloadBudget(
         val decoded = if (storage is ReferenceStorage) {
             when (val resolved = target?.invoke() ?: ReferenceTarget.Damaged) {
                 is ReferenceTarget.Damaged -> return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.REFERENCE_TARGET)
-                is ReferenceTarget.Unchecked ->
-                    return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec, inherited = true)
+                is ReferenceTarget.Unchecked -> return resolved.payload.copy(storedMatches = stored, inherited = true)
                 is ReferenceTarget.Verified -> {
                     if (resolved.decoded.view.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
                     resolved.decoded
@@ -257,6 +260,9 @@ class PayloadBudget(
         }
         val digest = blake3Derive("gts2 payload") { decoded.view.forEachChunk(0, decoded.view.size, it::update) }
         if (!digest.contentEquals(frame.payloadDigest.bytes)) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.PAYLOAD_DIGEST)
+        if (boundNesting && frame.frameType in cborPayloadTypes && nestingRefusal(decoded.view) != null) {
+            return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.NESTING_DEPTH, NESTING_REFUSED_DEPTH.toULong(), refused = decoded)
+        }
         return PayloadCheck(PayloadState.VERIFIED, stored, decoded = decoded)
     }
 }
@@ -316,57 +322,4 @@ private fun singleFrame(payload: WireBytes, firstBlock: Int): Boolean {
         if ((header and 1) != 0) return offset == payload.size
     }
     return false
-}
-
-/**
- * Whether the decoded payload of a frame is refused for its depth: it holds an item deeper than the nesting limit and
- * no typed failure is decided before that item (P1 6.3a, SHALLOW FINDINGS). A null [frameType] is a member index.
- */
-internal fun depthRefused(frameType: ULong?, payload: WireBytes, content: WireBytes, versions: RegistryVersions): Boolean {
-    if (frameType != null && frameType != SNAPSHOT_FRAME && frameType !in cborPayloadTypes) return false
-    val refusal = depthRefusalOf(payload) ?: return false
-    val shallow = payload.slice(0, refusal)
-    return try {
-        when (frameType) {
-            null -> {
-                readMemberEntries(Decoder(shallow, 0))
-                true
-            }
-            SNAPSHOT_FRAME -> {
-                checkSnapshotPayload(shallow)
-                true
-            }
-            // The typed walk takes one array; a prefix that no array holds is not walked.
-            else -> refusal > Int.MAX_VALUE || typedFailure(frameType, shallow.toByteArray(), content.toByteArray(), versions) == null
-        }
-    } catch (error: WireError) {
-        error.offset >= refusal
-    }
-}
-
-/** The offset of the first item of a payload deeper than the nesting limit, or null. The walk allocates nothing by size. */
-private fun depthRefusalOf(payload: WireBytes): Long? {
-    var offset = 0L
-    while (offset < payload.size) {
-        offset =
-            try {
-                itemEnd(payload, offset, payload.size, NESTING_LIMIT)
-            } catch (error: ItemFramingError) {
-                return error.examinedEnd.takeIf { error.reason == FramingReason.NESTING_DEPTH }
-            }
-    }
-    return null
-}
-
-private fun typedFailure(frameType: ULong, shallow: ByteArray, content: ByteArray, versions: RegistryVersions) =
-    firstTypedFailure(frameType, CborField(shallow, 0, shallow.size), versions, CborField(content, 0, content.size))
-
-/** The payload check of a clear frame after the nesting limit: a refused payload is `unchecked` and gives nothing. */
-internal fun depthJudged(check: PayloadCheck, frame: Frame, registry: ULong, reader: ULong): PayloadCheck {
-    val decoded = check.decoded
-    if (check.state != PayloadState.VERIFIED || decoded == null) return check
-    // A type that the reader does not hold for the segment is an unknown type and nothing else (P1 2.7).
-    if (frame.frameType > lastFrameType(minOf(registry, reader))) return check
-    if (!depthRefused(frame.frameType, decoded.view, frame.content.view, RegistryVersions(registry, reader))) return check
-    return PayloadCheck(PayloadState.UNCHECKED, check.storedMatches, PayloadReason.NESTING_DEPTH, NESTING_REFUSED_DEPTH.toULong())
 }

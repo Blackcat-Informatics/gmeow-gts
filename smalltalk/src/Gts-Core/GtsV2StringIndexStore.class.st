@@ -89,11 +89,14 @@ GtsV2StringIndexStore >> unknown: code [
 
 { #category : #private }
 GtsV2StringIndexStore >> bindingOf: content [
-	"The content values of P1 3.2 in field order; a code outside its enumeration is judged by P2-57 and P2-62."
-	| fields position member name algorithm digestField digest length scheme law |
+	"The content values of P1 3.2 in field order; a code outside its enumeration is judged by P2-57 and P2-62. The option tag of the member is judged so."
+	| fields position option tag member name algorithm digestField digest length scheme law |
 	fields := content fields: 6.
 	position := fields next uint.
-	fields next optionUpTo: content end do: [ :field | member := field uint ].
+	option := fields next.
+	tag := (option arrayPrefix: 1) next uint.
+	(tag between: 1 and: 2) ifFalse: [ self unknown: tag ].
+	option optionUpTo: content end do: [ :field | member := field uint ].
 	name := fields next fields: 2.
 	algorithm := name next uint.
 	algorithm = 1 ifFalse: [ self unknown: algorithm ].

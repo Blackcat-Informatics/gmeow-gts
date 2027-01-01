@@ -32,7 +32,8 @@ import {
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented, unknownType } from "./v2_scope.js";
-import { UNKNOWN_VALUE, type AdmissionFailure } from "./v2_admission.js";
+import type { HeaderError } from "./v2_decoder.js";
+import { indexFailsAfterStop } from "./v2_prefix.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import {
     compareSummary,
@@ -50,7 +51,13 @@ import {
 } from "./v2_source_index.js";
 import { closingIndex, PARITY } from "./v2_frame.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
-import type { WireFrame, WireSegment } from "./v2_segment.js";
+import type { AdmissionFailure } from "./v2_admission.js";
+import { checkPayload, inheritDepth, refuseDeep } from "./v2_payload.js";
+import {
+    typedFailureOf,
+    type WireFrame,
+    type WireSegment,
+} from "./v2_segment.js";
 import {
     recordOf,
     slotOf,
@@ -277,7 +284,7 @@ export interface ContentContext {
     /** Whether the read has the access `forward`: a commit then releases no hidden id (P3-117). */
     readonly forward: boolean;
     /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
-    readonly blobErrors: ReadonlyMap<number, string>;
+    readonly blobErrors: ReadonlyMap<number, RdfProjectionError>;
     /** The first violation of the admitted frames of registry version 3 that fold no content, by position (P7 R11). */
     readonly admitted: ReadonlyMap<number, AdmissionFailure>;
     /** The findings of the admission and comparison of the string indexes, by position (P5 4.6). */
@@ -285,10 +292,13 @@ export interface ContentContext {
         readonly position: number;
         readonly code: FindingCode;
         readonly reason: Reason;
+        readonly subject?: ContentFinding["subject"];
     }[];
     /** Whether the segment holds a `keys` or `sealed` frame, and whether its header has `canonical` (P8-28). */
     readonly sealedSegment: boolean;
     readonly canonicalClaimed: boolean;
+    /** The positions of the sealed frames that opened and are judged as their inner frame (P8 6.7). */
+    readonly opened: ReadonlySet<number>;
     /** The positions of the sealed frames whose critical inner type stops the fold (P8-33). */
     readonly stops: ReadonlySet<number>;
     /** The content of each sealed `terms` frame refused for depth, by position (P3 2.1). */
@@ -2730,7 +2740,143 @@ function lineWeightOf(
     return 1n + terms;
 }
 
-/** Judges the frames of a segment in item order, and adds their rows and terms to the fold (P3 2 to 5). */
+const KEYS_FRAME = 17n;
+const INDEX_FRAME = 15n;
+const STRUCTURAL_INDEX_FRAME = 21n;
+
+/** Whether the content record of a `terms` frame states an id base other than `expected` (P3-6). */
+export function idBaseDiffers(content: Uint8Array, expected: bigint): boolean {
+    try {
+        const cursor = new RdfCursor(content);
+        cursor.record(4);
+        return cursor.uint() !== expected;
+    } catch (error) {
+        if (error instanceof RdfProjectionError) return false;
+        throw error;
+    }
+}
+
+/**
+ * Whether `segment` holds a `keys` or `sealed` frame for a reader of version `registry`, so that it
+ * has no closing index and claims no canonical form (P8-28).
+ */
+export function isSealedSegment(
+    segment: WireSegment,
+    registry: bigint,
+): boolean {
+    return (
+        registry >= 2n &&
+        segment.frames.some(
+            ({ frameType }) =>
+                frameType === KEYS_FRAME || frameType === SEALED_FRAME,
+        )
+    );
+}
+
+/** The failure that the check of the index `frame` recorded for its payload (P5 4.3). */
+function indexFailure(
+    segment: WireSegment,
+    frame: WireFrame,
+): HeaderError | undefined {
+    const outcome = segment.indexes.find(
+        (index) => index.position === frame.position,
+    )?.outcome;
+    return outcome?.kind === "malformed_payload" ? outcome.error : undefined;
+}
+
+/**
+ * Settles `frame.payload` when it holds an item deeper than the nesting limit (P1 6.3a, "Shallow
+ * findings"). The payload check has judged the typed failures that the frame alone decides; this
+ * adds what only the fold of the segment knows: the running count of terms, the interval of a
+ * summary and the end of the fold. A payload with a failure that stands is verified and any other
+ * is refused. A reference takes the refusal that its target has in the end (P1-40c), whatever its
+ * link, so the frames are settled in item order. No rule of a part judges any other frame with a
+ * broken link or a malformed envelope, so what the wire read decided for it stands. A second call
+ * for the same fold changes nothing.
+ */
+function settleDepth(
+    segment: WireSegment,
+    frame: WireFrame,
+    stopped: boolean,
+    dictionary: Dictionary,
+    context: ContentContext,
+): void {
+    const { payload, envelope, referring } = frame;
+    if (context.registry < 3n) return;
+    const held = "frame" in envelope ? envelope.frame : undefined;
+    const unread = frame.link.state === "broken" || held === undefined;
+    if (referring?.storage.kind === "reference") {
+        const { target: at } = referring.storage;
+        const target = segment.ordinary[Number(at)]?.payload;
+        const found = target?.state;
+        if (
+            found?.kind === "unchecked" &&
+            found.refusal.kind === "nesting_depth"
+        ) {
+            if (inheritDepth(payload, found.refusal)) {
+                frame.typedFailure = undefined;
+            }
+            return;
+        }
+        // The target is verified after all, so the reference has its own checks to pass.
+        if (
+            found?.kind === "verified" &&
+            payload.inherited &&
+            payload.state.kind === "unchecked" &&
+            payload.state.refusal.kind === "nesting_depth"
+        ) {
+            const registry = context.segmentRegistry ?? 0n;
+            payload.state = checkPayload(
+                referring,
+                context.registry,
+                registry,
+                found,
+            );
+            payload.inherited = false;
+            if (unread) {
+                refuseDeep(frame.frameType, payload, context.registry);
+            }
+            frame.typedFailure =
+                held &&
+                typedFailureOf(held, payload, registry, context.registry);
+        }
+    }
+    if (unread) return;
+    const state = payload.state;
+    if (state.kind === "unchecked" && state.refusal.kind === "nesting_depth") {
+        // The rules of the content record that only the fold can judge come before the payload.
+        // The check of an index records a failure only where it stands before the refused item. An
+        // unknown inner type stops the fold only once its sealed frame is opened (P8-33), so in a
+        // segment with such frames the payload of an index after the stop is read again.
+        const version = context.segmentRegistry ?? 0n;
+        const fails =
+            indexFailure(segment, frame) !== undefined ||
+            (stopped &&
+                context.sealedSegment &&
+                indexFailsAfterStop(frame, version, context.registry)) ||
+            (!stopped &&
+                (frame.frameType === TERMS_FRAME
+                    ? idBaseDiffers(held.content, dictionary.reserved)
+                    : frame.frameType === SUMMARY_FRAME &&
+                      context.admitted.has(frame.position)));
+        if (fails && state.decoded !== undefined) {
+            payload.state = { kind: "verified", decoded: state.decoded };
+        }
+    } else if (
+        stopped &&
+        frame.frameType !== INDEX_FRAME &&
+        frame.frameType !== STRUCTURAL_INDEX_FRAME
+    ) {
+        // No rule of a part judges a frame after the end of the fold, except those of an index.
+        refuseDeep(frame.frameType, payload, context.registry);
+        if (payload.state.kind !== "verified") frame.typedFailure = undefined;
+    }
+}
+
+/**
+ * Judges the frames of a segment in item order, and adds their rows and terms to the fold (P3 2 to
+ * 5). The payload of a frame that holds an item deeper than the nesting limit is settled in place.
+ */
 function judgeFrames(
     segment: WireSegment,
     fold: Fold,
@@ -2765,6 +2911,7 @@ function judgeFrames(
             rows: undefined,
         };
         trail.push(entry);
+        settleDepth(segment, frame, stopped, dictionary, context);
         if (frame.futureGeometry) {
             // A parity frame of a later geometry is a frame of unknown type, opaque (P1 3.1).
             applies.set(
@@ -2805,38 +2952,28 @@ function judgeFrames(
             }
             continue;
         }
+        const failure =
+            frame.payload.state.kind === "verified"
+                ? indexFailure(segment, frame)
+                : undefined;
+        if (failure !== undefined) {
+            // An index whose payload is outside its grammar is opaque as malformed, before a stop
+            // or after it (P5 4.3).
+            findings.push({
+                position: frame.position,
+                code: "malformed_value",
+                reason: failure.reason,
+            });
+            applies.set(frame.position, new Set(["malformed"]));
+            continue;
+        }
         if (stopped && type !== PARITY) {
             // Every later frame but parity is opaque and folds nothing, transparent or not (P7 1.3).
-            const after = segment.indexes.find(
-                (index) => index.position === frame.position,
-            );
-            if (after?.outcome.kind === "malformed_payload") {
-                findings.push({
-                    position: frame.position,
-                    code: "malformed_value",
-                    reason: after.outcome.error.reason,
-                });
-                applies.set(frame.position, new Set(["malformed", "stopped"]));
-                continue;
-            }
             applies.set(frame.position, new Set(["stopped"]));
             continue;
         }
         if (context.stops.has(frame.position)) {
             stopped = true;
-            continue;
-        }
-        const check = segment.indexes.find(
-            (index) => index.position === frame.position,
-        );
-        if (check?.outcome.kind === "malformed_payload") {
-            // An index whose payload is outside its grammar is opaque as malformed (P5 4.3).
-            findings.push({
-                position: frame.position,
-                code: "malformed_value",
-                reason: check.outcome.error.reason,
-            });
-            applies.set(frame.position, new Set(["malformed"]));
             continue;
         }
         const previousCutoff = hiddenBefore;
@@ -2860,15 +2997,19 @@ function judgeFrames(
             if (critical) stopped = true;
             continue;
         }
-        // A value of a later version makes the frame one of unknown type (P2-62).
+        // A value of a later version makes the frame one of unknown type (P2-62). The finding of an
+        // inner value names the type of the outer envelope (P8-33).
         const unknownValue = (held: bigint, critical: boolean): void => {
+            const code = context.opened.has(frame.position)
+                ? SEALED_FRAME
+                : held;
             findings.push({
                 position: frame.position,
                 code: critical
                     ? "unsupported_critical"
                     : "unknown_enumeration_value",
                 ...(critical ? {} : { reason: "unknown_frame_type" }),
-                subject: { kind: "frame_type", code: held },
+                subject: { kind: "frame_type", code },
             });
             applies.set(
                 frame.position,
@@ -2878,6 +3019,9 @@ function judgeFrames(
             );
             if (critical) stopped = true;
         };
+        const check = segment.indexes.find(
+            (index) => index.position === frame.position,
+        );
         if (
             check?.outcome.kind === "unknown_enumeration" &&
             type !== undefined &&
@@ -2887,33 +3031,32 @@ function judgeFrames(
             unknownValue(type, frame.envelope.frame.critical);
             continue;
         }
-        const blobError = context.blobErrors.get(frame.position);
-        const judged = blobError ?? context.admitted.get(frame.position);
-        if (
-            judged === UNKNOWN_VALUE &&
-            type !== undefined &&
-            "frame" in frame.envelope
-        ) {
-            unknownValue(type, frame.envelope.frame.critical);
-            continue;
-        }
-        if (blobError !== undefined) {
+        const malformed = (error: RdfProjectionError): void => {
+            // A value that only a newer registry holds makes the frame one of unknown type (P2-62).
+            if (
+                error.unknown &&
+                type !== undefined &&
+                (context.segmentRegistry ?? 0n) > context.registry &&
+                "frame" in frame.envelope
+            ) {
+                unknownValue(type, frame.envelope.frame.critical);
+                return;
+            }
             findings.push({
                 position: frame.position,
                 code: "malformed_value",
-                reason: blobError as Reason,
+                reason: error.message as Reason,
             });
             applies.set(frame.position, new Set(["malformed"]));
+        };
+        const blobError = context.blobErrors.get(frame.position);
+        if (blobError !== undefined) {
+            malformed(blobError);
             continue;
         }
         const admitted = context.admitted.get(frame.position);
-        if (admitted !== undefined) {
-            findings.push({
-                position: frame.position,
-                code: "malformed_value",
-                reason: admitted as Reason,
-            });
-            applies.set(frame.position, new Set(["malformed"]));
+        if (admitted !== undefined && decodedOf(frame) !== undefined) {
+            malformed(new RdfProjectionError(admitted.reason, admitted.newer));
             continue;
         }
         const indexFindings = context.stringIndexFindings.filter(
@@ -2964,28 +3107,24 @@ function judgeFrames(
         const decoded = decodedOf(frame);
         const inDoubt = frame.position >= context.doubtAt;
         const problems = new Set<FindingCode>();
-        const malformed = (error: RdfProjectionError): void => {
-            // A value that only a newer registry holds makes the frame one of unknown type (P2-62).
-            if (
-                error.unknown &&
-                type !== undefined &&
-                (context.segmentRegistry ?? 0n) > context.registry &&
-                "frame" in frame.envelope
-            ) {
-                unknownValue(type, frame.envelope.frame.critical);
-                return;
-            }
-            findings.push({
-                position: frame.position,
-                code: "malformed_value",
-                reason: error.message as Reason,
-            });
-            applies.set(frame.position, new Set(["malformed"]));
+        // A typed failure before an item deeper than the limit is the finding of the frame; only
+        // the id base of a `terms` frame is judged before it.
+        const typed =
+            context.registry >= 3n &&
+            !(
+                type === TERMS_FRAME &&
+                idBaseDiffers(frame.content, dictionary.reserved)
+            )
+                ? frame.typedFailure
+                : undefined;
+        const judgeTyped = (): void => {
+            if (typed !== undefined) throw new RdfProjectionError(typed.reason);
         };
         if (type === TERMS_FRAME) {
             const start = dictionary.definitions.length;
             if (decoded !== undefined && "frame" in frame.envelope) {
                 try {
+                    judgeTyped();
                     const missing = new Set<string>();
                     const termsFrame: TermsFrame = {
                         inDoubt,
@@ -3074,6 +3213,7 @@ function judgeFrames(
                 fold.capture = entry.rows;
             }
             try {
+                judgeTyped();
                 decode(frame, fold);
             } catch (error) {
                 if (!(error instanceof RdfProjectionError)) throw error;
@@ -3315,18 +3455,6 @@ export function reservedAfter(
     } catch (error) {
         if (!(error instanceof RdfProjectionError)) throw error;
         return reserved;
-    }
-}
-
-/** Whether the content record of a `terms` frame states `reserved` as its `id_base` (P3 1.4). */
-export function statesIdBase(content: Uint8Array, reserved: bigint): boolean {
-    try {
-        const cursor = new RdfCursor(content);
-        cursor.record(4);
-        return cursor.uint() === reserved;
-    } catch (error) {
-        if (!(error instanceof RdfProjectionError)) throw error;
-        return false;
     }
 }
 

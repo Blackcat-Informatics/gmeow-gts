@@ -10,8 +10,10 @@ import (
 
 // This file judges the content record and the decoded payload of the frame types of
 // registry version 3 that contribute nothing to the fold: snapshot (P10 section 4.1),
-// certification (P11 section 1.1), summary (P5 section 4.5) and source_index (P5
-// section 4.7). It runs for a linked or healed frame with a verified payload.
+// certification (P11 section 1.1) and source_index (P5 section 4.7); summary.go judges a
+// summary. It runs for a linked or healed frame with a verified payload. The refusal of a
+// payload for its depth is settled by the same checks over the bytes before the refused
+// item, and the intervals they admit are then discarded.
 
 const (
 	certificationDomain = "gts2 certification"
@@ -19,11 +21,6 @@ const (
 	certificationDigest = 64
 	minimalHeaderLength = 11
 	maxRevocationLists  = 16
-
-	summaryLimit     = 65536
-	lastSummaryKind  = 2
-	lastSummaryLaw   = 2
-	maxMembershipBit = 524288
 
 	lastSourceFamily   = 6
 	lastSourceRevision = 1
@@ -41,60 +38,14 @@ func (c *foldCursor) interval(first, count, ordinary uint64) {
 	c.check(count != 0 && first <= ordinary && count <= ordinary-first, OutOfRange)
 }
 
-// closedItem reads one item of the closed grammar of P1 section 1.4.
-func (c *foldCursor) closedItem() {
-	for open := uint64(1); open > 0 && c.reason == ""; open-- {
-		h, reason := readHead(c.data, c.pos)
-		switch {
-		case reason != "":
-			c.reason = WrongLength
-		case h.major <= 4 && !h.shortest:
-			c.reason = NotDeterministic
-		case h.major == 2 || h.major == 3:
-			body := c.pos
-			if h.major == 3 {
-				c.text()
-			} else {
-				c.body(2)
-			}
-			if c.reason != "" {
-				c.pos = body
-			}
-		case h.major == 4:
-			// Each announced element needs a byte, so a sum that saturates cannot be met.
-			open = min(open, math.MaxUint64-h.value) + h.value
-			c.pos = h.end
-		case h.major <= 1:
-			c.pos = h.end
-		default:
-			c.boolean()
-		}
-	}
-}
-
 // checkSnapshot checks the decoded payload `[role, body]`. A role outside 1 to 3 is an
 // unregistered value whatever the registry version of the segment (P10 section 4.1).
 func checkSnapshot(payload []byte) *contentFailure {
-	c := newFoldCursor(payload)
-	c.snapshot()
-	return c.done()
-}
-
-func (c *foldCursor) snapshot() {
+	c := newPayloadCursor(payload)
 	c.record(2)
 	c.uintBetween(1, 3, UnregisteredValue)
 	c.closedItem()
-}
-
-// snapshotFailure is the first violation of a snapshot payload before the item at cutoff,
-// or nil when none precedes it.
-func snapshotFailure(decoded []byte, cutoff int) *PayloadFailure {
-	c := newFoldCursor(decoded[:cutoff])
-	c.snapshot()
-	if c.reason == "" || c.pos >= cutoff {
-		return nil
-	}
-	return &PayloadFailure{Reason: c.reason, Offset: c.pos}
+	return c.done()
 }
 
 // checkCertification applies steps 1 to 3 of P11 section 1.1 to the certification at
@@ -108,7 +59,7 @@ func checkCertification(header Item, opener Opener, position int, payload []byte
 	if len(payload) > certificationLimit {
 		return &contentFailure{reason: OutOfRange}
 	}
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(4)
 	embedded := c.body(2)
 	if c.reason != "" {
@@ -200,68 +151,6 @@ func (c *foldCursor) policyRows(policy uint64) {
 	c.check(last == policy, ForbiddenCombination)
 }
 
-// checkSummary checks a summary at the ordinary position ordinary, admits its interval when the
-// whole frame holds (P5-23a) and returns its claims.
-func (v *coveredIntervals) checkSummary(content, payload []byte, ordinary uint64, newer bool) (summaryClaims, *contentFailure) {
-	record := newFoldCursor(content)
-	record.record(2)
-	claims := summaryClaims{first: record.uint(), count: record.uint()}
-	record.interval(claims.first, claims.count, ordinary)
-	record.check(claims.first >= v[0], UnorderedOrRepeated)
-	if failure := record.done(); failure != nil {
-		return claims, failure
-	}
-	if len(payload) > summaryLimit {
-		return claims, &contentFailure{reason: OutOfRange}
-	}
-	c := newFoldCursor(payload)
-	entries := c.list()
-	c.check(entries == 1 || entries == 2, WrongLength)
-	for previous := uint64(0); entries > 0 && c.reason == ""; entries-- {
-		c.record(3)
-		kind := c.contentCode(lastSummaryKind, newer)
-		c.check(kind > previous, UnorderedOrRepeated)
-		previous = kind
-		c.contentCode(lastSummaryLaw, newer)
-		c.record(4)
-		if kind == 1 {
-			claims.bounds = c.valueRange(newer)
-		} else {
-			claims.filter = c.membership()
-		}
-	}
-	if failure := c.done(); failure != nil {
-		return claims, failure
-	}
-	v[0] = claims.first + claims.count
-	return claims, nil
-}
-
-// valueRange reads the claim of a value_range entry: the endpoints share one kind of bool,
-// uint, int and time, which the datatype names, and do not decrease (P5-23a, 1).
-func (c *foldCursor) valueRange(newer bool) *rangeClaim {
-	claim := &rangeClaim{predicate: c.uint()}
-	datatype := c.text()
-	low := readTypedValue(c, newer)
-	if c.reason == "" {
-		c.check(low.kind <= 4 && datatype == xsdNamespace+typedValueDatatypes[low.kind-1], ForbiddenCombination)
-	}
-	high := readTypedValue(c, newer)
-	c.check(high.kind == low.kind, ForbiddenCombination)
-	if c.reason == "" {
-		c.check(compareTypedValues(low, high) <= 0, OutOfRange)
-	}
-	claim.low, claim.high = low, high
-	return claim
-}
-
-// membership reads the claim of a membership entry (P5-23a, 2).
-func (c *foldCursor) membership() *filterClaim {
-	size := c.uintBetween(8, maxMembershipBit, OutOfRange)
-	c.check(size%8 == 0, OutOfRange)
-	return &filterClaim{hashes: c.uintBetween(1, 8, OutOfRange), seed: c.bytesOf(8), bits: c.bytesOf(int(size / 8))}
-}
-
 // checkSourceIndex checks a source index at the ordinary position ordinary, admits its interval
 // for its family when the whole frame holds (P5-23g) and returns that interval.
 func (v *coveredIntervals) checkSourceIndex(content, payload []byte, ordinary uint64, newer bool) (sourceClaims, *contentFailure) {
@@ -283,7 +172,7 @@ func (v *coveredIntervals) checkSourceIndex(content, payload []byte, ordinary ui
 	if family == lastSourceFamily {
 		width = typedKeyBytes
 	}
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	groups := c.list()
 	var lastKey []byte
 	var lastPosition uint64

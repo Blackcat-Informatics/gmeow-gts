@@ -76,14 +76,22 @@ func (o *sealedOpening) hold(i int, out sealedFrameOutcome) {
 func (o *sealedOpening) record(s *Segment, i int, out sealedFrameOutcome) {
 	o.hold(i, out)
 	if out.finding.Code != 0 {
-		s.reportSealed(i, out.finding, statesExtent(out.finding.Code))
+		s.Items[i].Frame.Findings = append(s.Items[i].Frame.Findings, out.findingAt(s.Items[i], i))
 	}
 }
 
-// statesExtent reports whether a finding of an opening states the extent of its item (P2
-// section 5.2): one that names a value the reader does not hold states its position alone.
-func statesExtent(code FindingCode) bool {
-	return code != FindingUnknownEnumerationValue && code != FindingUnsupportedCritical
+// findingAt is the finding of the outcome at the outer frame, which is item at position.
+func (out sealedFrameOutcome) findingAt(item Item, position int) Finding {
+	found := out.finding
+	found.Position = uintPointer(uint64(position))
+	switch found.Code {
+	case FindingUnknownEnumerationValue, FindingUnsupportedCritical:
+		// A finding of a value that the reader does not hold states its position alone (P2
+		// section 5.2).
+	default:
+		found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
+	}
+	return found
 }
 
 func (s *Segment) reportSealed(i int, f Finding, location bool) {

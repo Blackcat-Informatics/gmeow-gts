@@ -53,8 +53,9 @@ class ReferenceTarget:
     """The result of looking up the target of a `stored_reference` (P1 §3.1a).
 
     A `verified` target carries its decoded bytes. An `unchecked` target carries
-    its own reason, which the referring frame repeats. Any other outcome of the
-    lookup is `damaged`.
+    its own reason, which the referring frame repeats, and its decoded bytes where
+    only its depth refuses it. Any other outcome of the lookup is
+    `damaged`.
     """
 
     state: Literal["verified", "unchecked", "damaged"]
@@ -71,13 +72,35 @@ class PayloadCheck:
     decoded: bytes | memoryview | None = None
     # The codec or storage tag of an unknown codec: the subject of its finding.
     codec: int | None = None
-    # The reason is that of a reference's target, whose own finding identifies the
-    # refusal: the referring frame gets none for it (P1-40c, item 2).
-    inherited: bool = False
     pending: "_PendingPayload | None" = field(default=None, compare=False, repr=False)
+    # The decoded payload of a frame that the wire phase refuses for its depth. The
+    # content phase decides whether the refusal stands (P1 6.3a, SHALLOW FINDINGS).
+    refused: bytes | memoryview | None = field(default=None, compare=False, repr=False)
+    # Whether the outcome is that of the target of a stored reference, whose finding
+    # stands at the target alone (P1-40c, item 2).
+    inherited: bool = field(default=False, compare=False)
+    # The outcome of a reference in the case that the refusal of its target does not
+    # stand.
+    resolved: "PayloadCheck | None" = field(default=None, compare=False, repr=False)
 
     def finish(self) -> "PayloadCheck":
         return self if self.pending is None else self.pending.finish()
+
+
+def depth_refused(
+    stored_matches: bool | None, decoded: bytes | memoryview | None = None
+) -> PayloadCheck:
+    """Return the refusal of a payload for its depth (P1 6.3a, form 2).
+
+    With `decoded`, the refusal is the wire phase's, which the content phase settles.
+    """
+    return PayloadCheck(
+        "unchecked",
+        stored_matches,
+        "nesting_depth",
+        NESTING_LIMIT + 1,
+        refused=decoded,
+    )
 
 
 @dataclass(slots=True)
@@ -148,7 +171,7 @@ class PayloadBudget:
         # Set by the reader of registry version 3 or later (P1 6.3a).
         self.bound_nesting = False
         # The registry version the reader declares, and that of the segment whose
-        # frames are checked: a deep payload's typed grammar is judged by P1 2.7.
+        # frames are checked.
         self.reader_version = 1
         self.segment_version = 1
         # The budget of the limits of an honoured `hostile` mark of the scope being
@@ -429,33 +452,36 @@ class PayloadBudget:
             if target is None or target.state == "damaged":
                 return PayloadCheck("damaged", stored, "reference_target")
             if target.state == "unchecked":
-                return PayloadCheck("unchecked", stored, target.reason, inherited=True)
+                return PayloadCheck(
+                    "unchecked",
+                    stored,
+                    target.reason,
+                    inherited=True,
+                    resolved=None
+                    if target.decoded is None
+                    else self._verify(frame, stored, target.decoded),
+                )
             assert target.decoded is not None
             decoded = target.decoded
-            if len(decoded) != length:
-                return PayloadCheck("damaged", stored, "decoded_length")
         else:
             decoded = payload
-            if len(decoded) != length:
-                return PayloadCheck("damaged", stored, "decoded_length")
+        return self._verify(frame, stored, decoded)
 
+    def _verify(
+        self,
+        frame: Frame | _PayloadFields,
+        stored: bool | None,
+        decoded: bytes | memoryview,
+    ) -> PayloadCheck:
+        """Check the length, the digest and the depth of a decoded payload."""
+        if len(decoded) != frame.decoded_length:
+            return PayloadCheck("damaged", stored, "decoded_length")
         if _payload_digest(decoded) != frame.payload_digest:
             return PayloadCheck("damaged", stored, "payload_digest")
         if (
             self.bound_nesting
-            and isinstance(frame, Frame)
             and frame.frame_type in CBOR_PAYLOAD_TYPES
+            and depth_refusal(decoded) is not None
         ):
-            refusal = depth_refusal(decoded, NESTING_LIMIT)
-            # Imported here: the typed grammars import the reader, which imports us.
-            from ._nesting_probe import fails_before_refusal
-
-            if refusal is not None and not fails_before_refusal(
-                frame, decoded, refusal, self.segment_version, self.reader_version
-            ):
-                # P1 6.3a form 2: the frame is refused for the depth of its payload
-                # unless its typed grammar fails on bytes before the refused item.
-                return PayloadCheck(
-                    "unchecked", stored, "nesting_depth", NESTING_LIMIT + 1
-                )
+            return depth_refused(stored, decoded)
         return PayloadCheck("verified", stored, decoded=decoded)

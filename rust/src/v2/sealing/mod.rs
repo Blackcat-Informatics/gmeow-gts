@@ -6,6 +6,7 @@
 
 mod code;
 mod crypto;
+mod depth;
 pub mod hpke;
 mod inner;
 mod input;

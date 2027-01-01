@@ -108,21 +108,31 @@ def _range(reader: _Decoder, law: int) -> ValueRange:
 
 
 def check_summary_payload(
-    payload: bytes | memoryview,
+    payload: bytes | memoryview, size: int | None = None
 ) -> tuple[ValueRange | None, Membership | None]:
-    if len(payload) > 65536:
+    """Check the grammar of a summary payload in the order of its bytes (P5 4.5).
+
+    `size` is the length of the whole payload where `payload` is its first bytes.
+    """
+    if (len(payload) if size is None else size) > 65536:
         raise ContentError("out_of_range", 0)
     reader = _Decoder(payload, 0, ContentError)
-    size = reader.array()
-    if size not in (1, 2):
+    entries = reader.array()
+    if entries not in (1, 2):
         raise ContentError("wrong_length", 0)
     bounds = None
     membership = None
     previous = 0
-    for _ in range(size):
-        reader.record(3)
+    for _ in range(entries):
+        entry = reader.offset
+        fields = reader.array()
+        if not fields:
+            raise ContentError("wrong_length", entry)
+        # An entry is a variant: its kind is read before its length is judged (P1-9).
         start = reader.offset
         kind = content_code(reader, 2, 3)
+        if fields != 3:
+            raise ContentError("wrong_length", entry)
         if kind <= previous:
             raise ContentError("unordered_or_repeated", start)
         previous = kind
@@ -251,6 +261,18 @@ class SummaryStore:
             self.texts[suffix] = _digest(suffix)
         return _digest([2, lexical, form, self.texts[suffix]])
 
+    def interval(self, content: memoryview) -> tuple[int, int]:
+        """Return the first position and the count that a summary covers (P5-23a)."""
+        reader = _Decoder(content, 0, ContentError)
+        reader.record(2)
+        first = reader.uint()
+        count = reader.uint(minimum=1)
+        if first > self.ordinary or count > self.ordinary - first:
+            raise ContentError("out_of_range", 0)
+        if first < self.end:
+            raise ContentError("unordered_or_repeated", 0)
+        return first, count
+
     def admit(
         self,
         position: int,
@@ -267,14 +289,7 @@ class SummaryStore:
         rows and leaves both claims unverified.
         """
         self.blocked = self.blocked or doubt
-        reader = _Decoder(content, 0, ContentError)
-        reader.record(2)
-        first = reader.uint()
-        count = reader.uint(minimum=1)
-        if first > self.ordinary or count > self.ordinary - first:
-            raise ContentError("out_of_range", 0)
-        if first < self.end:
-            raise ContentError("unordered_or_repeated", 0)
+        first, count = self.interval(content)
         bounds, membership = check_summary_payload(payload)
         self.end = first + count
         predicate = None

@@ -35,14 +35,20 @@ GtsV2MetadataAdmission >> judges: event [
 { #category : #judging }
 GtsV2MetadataAdmission >> outcomeOf: event [
 	"The reason of the first violation of the content record and then the decoded payload of a frame that the wire checks leave readable, #unknown at a value of a later registry version, or nil. An interval is admitted only when every check holds."
-	^ GtsV2WireEvent outcomeOf: [ self admit: event ] before: nil
+	^ self outcomeOf: event payload: event payload decoded refusedAt: nil
+]
+
+{ #category : #judging }
+GtsV2MetadataAdmission >> outcomeOf: event payload: bytes refusedAt: position [
+	"As outcomeOf: over the decoded payload, of which no byte at the one-based position of an item deeper than the nesting bound or after it is read; nil when no violation comes first (P1 6.3a). Such a payload never completes, so it admits nothing."
+	^ GtsV2WireEvent outcomeOf: [ self admit: event payload: bytes refusedAt: position ] before: position
 ]
 
 { #category : #private }
-GtsV2MetadataAdmission >> admit: event [
+GtsV2MetadataAdmission >> admit: event payload: bytes refusedAt: position [
 	| content payload claim entries |
-	content := self grammarOver: event frame content encodedBytes.
-	payload := self grammarOver: event payload decoded.
+	content := self grammarOver: event frame content encodedBytes refusedAt: nil.
+	payload := self grammarOver: bytes refusedAt: position.
 	event frameType = 22 ifTrue: [
 		claim := content summaryContentBefore: ordinary from: summaryEnd.
 		entries := payload summary.
@@ -57,7 +63,7 @@ GtsV2MetadataAdmission >> admit: event [
 		claim := content sourceIndexContentBefore: ordinary from: sourceEnds.
 		payload sourceGroupsOf: claim first from: claim second to: claim last.
 		sourceEnds at: claim first put: claim last.
-		claims := { #source. claim second. claim last. claim first. event payload decoded }.
+		claims := { #source. claim second. claim last. claim first. bytes }.
 		^ nil ].
 	(headerOffset notNil and: [ items = 0 ]) ifFalse: [ GtsV2EnvelopeError signal: 'forbidden_combination' ].
 	payload certificationAt: headerOffset.
@@ -75,8 +81,8 @@ GtsV2MetadataAdmission >> takeClaims [
 ]
 
 { #category : #private }
-GtsV2MetadataAdmission >> grammarOver: bytes [
-	^ GtsV2MetadataGrammar on: bytes registry: registry reader: reader
+GtsV2MetadataAdmission >> grammarOver: bytes refusedAt: position [
+	^ GtsV2MetadataGrammar on: bytes refusedAt: position registry: registry reader: reader
 ]
 
 { #category : #observing }

@@ -471,11 +471,9 @@ type nestingCase struct {
 	Result *struct {
 		File  [][]json.RawMessage `json:"file"`
 		Frame *struct {
-			Position     int               `json:"position"`
-			Opaque       string            `json:"opaque"`
-			PayloadState string            `json:"payload_state"`
-			NoDepth      bool              `json:"no_depth_finding"`
-			Finding      []json.RawMessage `json:"finding"`
+			Position     int    `json:"position"`
+			Opaque       string `json:"opaque"`
+			PayloadState string `json:"payload_state"`
 		} `json:"frame"`
 		End string `json:"end"`
 	} `json:"result"`
@@ -501,41 +499,16 @@ func nestingInput(t *testing.T, name string) []byte {
 	return data
 }
 
-// The position of a finding in the corpus is the position of the frame; the
-// payload byte that decides a typed failure is recorded here.
-func failureOffset(entry string) int {
-	switch {
-	case strings.HasSuffix(entry, "rows-typed-failure"), strings.HasSuffix(entry, "terms-typed-failure"),
-		strings.HasSuffix(entry, "index-typed-failure"):
-		return 2
-	case strings.HasSuffix(entry, "unregistered-typed-failure"), strings.HasSuffix(entry, "v2-graph-tag-typed-failure"),
-		strings.HasSuffix(entry, "v3-graph-tag-typed-failure"):
-		return 4
-	case strings.HasSuffix(entry, "v2-later-frame-type-typed-failure"), strings.HasSuffix(entry, "v2-term-kind-typed-failure"),
-		strings.HasSuffix(entry, "v2-frame-type-typed-failure"):
-		return 3
-	case strings.HasSuffix(entry, "v2-content-order-typed-failure"):
-		// A failure of the content record is decided before any payload byte.
-		return 0
-	}
-	return 1
-}
-
 // A reader that declares registry version 3 refuses the first item deeper than
 // 1024 at its first byte, before any other check of it and without reading,
 // scanning or counting what follows. A frame whose decoded CBOR payload nests
 // deeper is unchecked with its own finding and the read continues. A reader
-// that declares an earlier version applies no bound, at any depth.
+// that declares an earlier version applies no bound, at any depth. A finding that
+// stands before that refusal needs the content phase, so
+// TestDepthRefusalYieldsToATypedFailureThatStandsBeforeIt holds those cases.
 func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 	files := []string{
 		"nesting-wire", "nesting-payload", "ser-deep-list", "torn-deep", "delimited-deep", "undelimitable-deep",
-	}
-	precedence, err := filepath.Glob(filepath.Join("..", "..", "vectors", "v2", "P1", "nesting-precedence-*.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range precedence {
-		files = append(files, strings.TrimSuffix(filepath.Base(path), ".json"))
 	}
 	for _, file := range files {
 		var entry struct {
@@ -566,26 +539,6 @@ func TestNestingBoundRefusesTheFirstItemDeeperThan1024(t *testing.T) {
 					}
 					if frame.Opaque == "exceeds_capacity" && (got.Reason != v2.NestingDepth || got.Count != 1025) {
 						t.Fatalf("payload = %+v, want nesting_depth at 1025", got)
-					}
-					if frame.NoDepth && got.Reason == v2.NestingDepth {
-						t.Fatalf("payload = %+v, want no depth finding", got)
-					}
-					if frame.Opaque == "malformed" {
-						var class, reason string
-						var position struct {
-							Position int `json:"position"`
-						}
-						for i, target := range []any{&class, &reason, &position} {
-							if err := json.Unmarshal(frame.Finding[i], target); err != nil {
-								t.Fatal(err)
-							}
-						}
-						if class != "malformed_value" || decoded.Malformed != v2.Reason(reason) ||
-							decoded.PayloadFailure == nil || decoded.PayloadFailure.Reason != v2.Reason(reason) ||
-							decoded.PayloadFailure.Offset != failureOffset(file) {
-							t.Fatalf("frame = malformed %q failure %+v, want %s %s at payload byte %d",
-								decoded.Malformed, decoded.PayloadFailure, class, reason, failureOffset(file))
-						}
 					}
 					if result.Stop != "" {
 						t.Fatalf("stopped %s at %d", result.Stop, result.StopOffset)

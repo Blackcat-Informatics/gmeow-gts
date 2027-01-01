@@ -24,6 +24,7 @@ import {
     SUMMARY,
 } from "./v2_frame.js";
 import { decodedOf } from "./v2_result_opaque.js";
+import type { TypedFailure } from "./v2_records.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
     contentCode,
@@ -240,6 +241,21 @@ function interval(
     return first + count;
 }
 
+/** The violation of {@link interval}, if there is one. */
+function intervalFailure(
+    content: Uint8Array,
+    ordinary: number,
+    admittedEnd: bigint,
+): HeaderReason | undefined {
+    try {
+        interval(content, ordinary, admittedEnd);
+    } catch (error) {
+        if (error instanceof HeaderError) return error.reason;
+        throw error;
+    }
+    return undefined;
+}
+
 /** The `value_range` entry: predicate, datatype and the two bounds of one common kind. */
 function valueRange(decoder: Decoder): void {
     decoder.uint();
@@ -260,17 +276,24 @@ function valueRange(decoder: Decoder): void {
     }
 }
 
-/** The payload of a summary: one or two entries in strictly increasing kind order. */
-function summaryPayload(payload: Uint8Array): void {
-    if (payload.length > SUMMARY_LIMIT) fail("out_of_range", 0);
+/**
+ * The payload of a summary: one or two entries in strictly increasing kind order. `payload` may be
+ * the first bytes of a payload of `length` bytes, which is the length that the size limit judges.
+ */
+function summaryPayload(payload: Uint8Array, length = payload.length): void {
+    if (length > SUMMARY_LIMIT) fail("out_of_range", 0);
     const decoder = new Decoder(payload, 0);
     const size = decoder.head(4);
     if (size !== 1n && size !== 2n) fail("wrong_length", 0);
     let previous = 0;
     for (let entry = 0n; entry < size; entry++) {
-        decoder.record(3);
+        // The kind is the tag of the entry, so it is read before the length is judged (P1-9).
+        const start = decoder.offset;
+        const fields = decoder.head(4);
+        if (fields === 0n) fail("wrong_length", start);
         const at = decoder.offset;
         const kind = contentCode(decoder, 2);
+        if (fields !== 3n) fail("wrong_length", start);
         if (kind <= previous) fail("unordered_or_repeated", at);
         previous = kind;
         contentCode(decoder, 2);
@@ -291,6 +314,7 @@ function summaryPayload(payload: Uint8Array): void {
 
 // ---- P12-4: state_page and executable ----
 
+/** A pin, whose hash algorithm is a registry code (P2-62). */
 function pin(decoder: Decoder): void {
     decoder.record(2);
     decoder.record(2);
@@ -376,8 +400,9 @@ function grants(decoder: Decoder): void {
     }
 }
 
-function descriptor(payload: Uint8Array): void {
-    if (payload.length > OPERATION_LIMIT) fail("out_of_range", 0);
+/** The descriptor in `payload`, which may be the first bytes of a payload of `length` bytes. */
+function descriptor(payload: Uint8Array, length = payload.length): void {
+    if (length > OPERATION_LIMIT) fail("out_of_range", 0);
     const decoder = new Decoder(payload, 0);
     decoder.record(15);
     label(decoder, ASSET_BYTES);
@@ -399,6 +424,17 @@ function descriptor(payload: Uint8Array): void {
     end(decoder);
 }
 
+/**
+ * A revision from 1 to `last`. In a segment of a registry version above the reader's (`newer`), a
+ * later revision is a code that the reader does not hold (P2-62).
+ */
+function revision(decoder: Decoder, last: bigint, newer: boolean): void {
+    const start = decoder.offset;
+    const value = decoder.uint();
+    if (newer && value > last) throw new UnknownCode(start);
+    if (value < 1n || value > last) fail("out_of_range", start);
+}
+
 /** The content record and payload of a `state_page` or an `executable` (P12-4, P12-9). */
 function operationFrame(
     type: bigint,
@@ -408,11 +444,7 @@ function operationFrame(
 ): void {
     const decoder = new Decoder(content, 0);
     decoder.record(type === EXECUTABLE ? 1 : 6);
-    // A revision above the range is a value of a later version in a newer segment; revision 0
-    // is out of the range at every version (P12-4).
-    const last = type === STATE_PAGE ? 2 : 1;
-    if (newer && decoder.peekByte() !== 0) contentCode(decoder, last);
-    else uintFrom(decoder, 1n, BigInt(last));
+    revision(decoder, type === STATE_PAGE ? 2n : 1n, newer);
     if (type === EXECUTABLE) {
         descriptor(payload);
         return;
@@ -540,6 +572,61 @@ function sourceIndexContent(
 
 // ---- the frames of a segment ----
 
+/**
+ * The first typed failure among the bytes of `payload` before `cutoff`, the first item deeper than
+ * the nesting limit, for a `snapshot`, a `summary` or an `executable` (P1 6.3a, "Shallow
+ * findings"). A size limit is judged by the length of the whole payload. Any other frame type gives
+ * `undefined`, and so does a code that the reader does not hold in a segment above its version.
+ */
+export function firstCarrierFailure(
+    frameType: bigint,
+    content: Uint8Array | undefined,
+    payload: Uint8Array,
+    cutoff: number,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): TypedFailure | undefined {
+    if (registryVersion < 3n || readerVersion < 3n) return undefined;
+    const prefix = payload.subarray(0, cutoff);
+    try {
+        if (frameType === SNAPSHOT) {
+            snapshotPayload(prefix);
+        } else if (frameType === SUMMARY) {
+            summaryPayload(prefix, payload.length);
+        } else if (frameType === EXECUTABLE) {
+            if (content !== undefined) {
+                const record = new Decoder(content, 0);
+                record.record(1);
+                try {
+                    revision(record, 1n, registryVersion > readerVersion);
+                } catch (error) {
+                    // A value of the content record is decided before any payload byte.
+                    if (!(error instanceof HeaderError)) throw error;
+                    return { reason: error.reason, offset: 0 };
+                }
+            }
+            descriptor(prefix, payload.length);
+        }
+    } catch (error) {
+        if (error instanceof UnknownCode) {
+            return unknownCode(error, registryVersion, readerVersion);
+        }
+        if (!(error instanceof HeaderError)) throw error;
+        // A read that needs the refused item fails at the end of the prefix, which decides nothing.
+        return cutoff >= payload.length || error.offset < cutoff
+            ? { reason: error.reason, offset: error.offset }
+            : undefined;
+    }
+    return undefined;
+}
+
+/** The first violation of an admitted frame. */
+export interface AdmissionFailure {
+    readonly reason: HeaderReason;
+    /** Whether the violation is a code that only a registry version above the reader's may hold (P2-62). */
+    readonly newer: boolean;
+}
+
 /** The frame types that this module admits. */
 const ADMITTED = new Set<bigint>([
     SNAPSHOT,
@@ -551,19 +638,11 @@ const ADMITTED = new Set<bigint>([
 ]);
 
 /**
- * A frame of a newer segment whose content or payload holds an enumeration value that the reader
- * does not: a frame of unknown type, handled by its own `critical` flag (P1 section 3.3).
- */
-export const UNKNOWN_VALUE = "unknown_value";
-
-/** The first violation of a frame's content record or payload, or its value of a later version. */
-export type AdmissionFailure = HeaderReason | typeof UNKNOWN_VALUE;
-
-/**
  * The first violation of each admitted frame of `segment`, by position, under a header of registry
  * version `headerVersion` read by a reader of `readerVersion`. A frame whose link is broken or
- * whose payload did not verify is not judged. A segment above the reader's version is judged too,
- * with an unknown value given as {@link UNKNOWN_VALUE} (P2-62). The ordinary position and the admitted intervals advance in item order (P5-23a, P5-23g).
+ * whose payload did not verify is not judged. A segment above the reader's version is judged too, with
+ * an unknown value given as `newer` (P2-62). The ordinary position and the admitted intervals advance
+ * in item order (P5-23a, P5-23g).
  */
 export function admissionFailures(
     segment: WireSegment,
@@ -580,16 +659,32 @@ export function admissionFailures(
         const position = ordinary;
         if (!frame.transparent) ordinary++;
         const type = frame.frameType;
-        const payload = decodedOf(frame);
         if (
             type === undefined ||
             !ADMITTED.has(type) ||
-            payload === undefined ||
-            !("frame" in frame.envelope)
+            !("frame" in frame.envelope) ||
+            frame.link.state === "broken"
         ) {
             continue;
         }
         const content = frame.envelope.frame.content;
+        const payload = decodedOf(frame);
+        if (payload === undefined) {
+            // The interval of a summary is judged before its payload, so a failure of it stands in
+            // place of a refusal for depth (P1 6.3a).
+            const state = frame.payload.state;
+            if (
+                type === SUMMARY &&
+                state.kind === "unchecked" &&
+                state.refusal.kind === "nesting_depth"
+            ) {
+                const reason = intervalFailure(content, position, summaryEnd);
+                if (reason !== undefined) {
+                    failures.set(frame.position, { reason, newer: false });
+                }
+            }
+            continue;
+        }
         try {
             switch (type) {
                 case SNAPSHOT:
@@ -624,18 +719,20 @@ export function admissionFailures(
             }
         } catch (error) {
             if (error instanceof HeaderError) {
-                failures.set(frame.position, error.reason);
-            } else if (error instanceof UnknownCode && newer) {
-                failures.set(frame.position, UNKNOWN_VALUE);
+                failures.set(frame.position, {
+                    reason: error.reason,
+                    newer: false,
+                });
             } else if (error instanceof UnknownCode) {
                 const failure = unknownCode(
                     error,
                     headerVersion,
                     readerVersion,
                 );
-                if (failure !== undefined) {
-                    failures.set(frame.position, failure.reason);
-                }
+                failures.set(frame.position, {
+                    reason: failure?.reason ?? "unregistered_value",
+                    newer: failure === undefined,
+                });
             } else {
                 throw error;
             }

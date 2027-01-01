@@ -6,7 +6,9 @@
 //! that need the whole payload (the count of records, the pairs of triple leaves) are decided
 //! after every byte and are not part of it.
 
+import { firstCarrierFailure } from "./v2_admission.js";
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
+import { EXECUTABLE, SNAPSHOT, SUMMARY } from "./v2_frame.js";
 import {
     firstPayloadFailure,
     UnknownCode,
@@ -89,8 +91,9 @@ export interface TypedFailure {
  * finds in byte order, among the bytes before `refused`, the offset of the first item deeper
  * than the nesting limit, or the payload length when there is none. The walk reads no byte at or after `refused`: a read that needs one
  * stops without a finding, as does a code of a later registry version. The other frame types
- * whose payload is CBOR are judged by the grammar of `v2_typed_judge.ts`, which also reads the
- * content record when `content` is given; a frame type with no grammar gives `undefined`.
+ * whose payload is CBOR are judged by the grammars of `v2_typed_judge.ts` and `v2_admission.ts`,
+ * which also read the content record when `content` is given; a frame type with no grammar gives
+ * `undefined`.
  */
 export function firstTypedFailure(
     frameType: bigint,
@@ -100,6 +103,20 @@ export function firstTypedFailure(
     registryVersion: bigint,
     readerVersion: bigint,
 ): TypedFailure | undefined {
+    if (
+        frameType === SNAPSHOT ||
+        frameType === SUMMARY ||
+        frameType === EXECUTABLE
+    ) {
+        return firstCarrierFailure(
+            frameType,
+            content,
+            payload,
+            refused,
+            registryVersion,
+            readerVersion,
+        );
+    }
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) {
         return firstPayloadFailure(
             frameType,

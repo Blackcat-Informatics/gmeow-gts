@@ -75,6 +75,12 @@ GtsV2FrameEnvelope >> isHeldType [
 	^ frameType notNil and: [ frameType between: 1 and: (GtsV2UnknownContentCode lastFrameTypeFor: heldReader) ]
 ]
 
+{ #category : #accessing }
+GtsV2FrameEnvelope >> sealedCritical [
+	"The envelope field critical as read: true, false or nil when it is not a flag."
+	^ critical
+]
+
 { #category : #hashing }
 GtsV2FrameEnvelope >> identifierOn: bytes predecessor: predecessor [
 	identityEnd ifNil: [ ^ nil ].
@@ -109,8 +115,8 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 				ifTrue: [ 'forbidden_combination' ]
 				ifFalse: [ 'unregistered_value' ]) ].
 	parity := frameType = 16.
-	"The container checks of P8 7.2 come before every rule on a recognized storage form (P1-40b, P8-19)."
-	sealed := frameType = 18 and: [ self isHeldType ].
+	"The container checks of P8 7.2 come before every rule on a recognized storage form (P1-40b, P8-19). They need a segment of a version that registers the sealed type; in an older one the payload check follows the storage field."
+	sealed := frameType = 18 and: [ heldRegistry >= 2 ].
 	critical := self observe: [ fields next flag ].
 	(self isHeldType and: [ critical notNil and: [ critical ~= (frameType < 14 or: [ frameType = 18 ]) ] ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
@@ -208,7 +214,7 @@ GtsV2FrameEnvelope >> checkField: field role: role [
 	role = #uint ifTrue: [ ^ field uint ].
 	role = #digest ifTrue: [ ^ field byteBodyOfSize: 32 ].
 	role = #media ifTrue: [ ^ self checkMediaOption: field ].
-	role = #position ifTrue: [ ^ field optionUpTo: field end do: [ :member | member uint ] ].
+	role = #position ifTrue: [ ^ self checkOption: field do: [ :member | member uint ] ].
 	role = #pin ifTrue: [
 		| pin |
 		pin := field fields: 2.
@@ -234,6 +240,12 @@ GtsV2FrameEnvelope >> checkRuns: field [
 
 { #category : #validation }
 GtsV2FrameEnvelope >> checkMediaOption: field [
+	self checkOption: field do: [ :text | text typedHead: 3 ]
+]
+
+{ #category : #validation }
+GtsV2FrameEnvelope >> checkOption: field do: aBlock [
+	"The shape of an option. Its tag is a value of the content record, judged by the part that owns the field."
 	| head fields tag |
 	head := field typedHead: 4.
 	head argument = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
@@ -241,7 +253,7 @@ GtsV2FrameEnvelope >> checkMediaOption: field [
 	tag := fields next uint.
 	(tag between: 1 and: 2) ifTrue: [
 		tag = head argument ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-		tag = 2 ifTrue: [ fields next typedHead: 3 ] ].
+		tag = 2 ifTrue: [ aBlock value: fields next ] ].
 	field checkGrammarUpTo: field end
 ]
 
@@ -261,18 +273,6 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer [
 		(previous isNotNil and: [ (previous compare: orderKey) >= 0 ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unordered_or_repeated' ].
 		previous := orderKey ]
-]
-
-{ #category : #accessing }
-GtsV2FrameEnvelope >> sealedCritical [
-	"The envelope field critical as read: true, false or nil when it is not a flag."
-	^ critical
-]
-
-{ #category : #accessing }
-GtsV2FrameEnvelope >> sealedTransparentFlag [
-	"The envelope field transparent as read: true, false or nil when it is not a flag."
-	^ transparent
 ]
 
 { #category : #copying }

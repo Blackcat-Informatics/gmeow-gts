@@ -35,6 +35,7 @@ import {
     decodeEnvelope,
     FrameError,
     COMMIT,
+    lastFrameType,
     PARITY,
     SEALED,
     SOURCE_INDEX,
@@ -73,8 +74,10 @@ import {
     DEFAULT_CAPACITY,
     PayloadBudget,
     type PayloadCheck,
+    type PayloadFields,
     type ReadCapacity,
     type ReferenceTarget,
+    refuseDeep,
     storedMatches,
 } from "./v2_payload.js";
 import {
@@ -130,6 +133,8 @@ export interface WireFrame {
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /** The payload fields of a frame stored by `stored_reference` whose target was looked up. */
+    referring?: PayloadFields | undefined;
     /** The decoded bytes charged to the read when this frame was, absent when the total refused it. */
     decodedTotal: bigint | undefined;
     /**
@@ -165,6 +170,9 @@ export interface OrdinaryFrame {
     link: FrameLink["state"];
     payload: PayloadCheck;
 }
+
+/** The frame type of a `keys` frame (P8 3.1). */
+const KEYS_FRAME = 17n;
 
 /** An item of a segment and the bytes it covers. */
 export interface WireItem {
@@ -403,6 +411,37 @@ function resolveReference(
 }
 
 /**
+ * The typed failure of a verified payload that the bytes before its first item deeper than the
+ * limit decide. The grammar decides only what stands before that item, at every registry version; a
+ * payload that holds no such item has no refusal to precede.
+ */
+export function typedFailureOf(
+    frame: Frame,
+    payload: PayloadCheck,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): TypedFailure | undefined {
+    if (payload.state.kind !== "verified") return undefined;
+    const decoded = payload.state.decoded;
+    const refusedAt = CBOR_PAYLOAD_TYPES.has(frame.frameType)
+        ? depthRefusal(decoded, NESTING_LIMIT)
+        : undefined;
+    const structural =
+        frame.frameType === STRUCTURAL_INDEX &&
+        readerVersion >= 3n &&
+        registryVersion >= 3n;
+    if (refusedAt === undefined && !structural) return undefined;
+    return firstTypedFailure(
+        frame.frameType,
+        decoded,
+        refusedAt ?? decoded.length,
+        frame.content,
+        registryVersion,
+        readerVersion,
+    );
+}
+
+/**
  * Reads the frame item at `boundary`: its envelope when it decodes, otherwise its link and
  * payload from its raw fields. `failed` tells whether the envelope failed before the check of the
  * length against the type.
@@ -475,8 +514,12 @@ function observeFrame(
         followingConfirms(data, walk, candidate, budget.readerVersion),
     );
     let payload: PayloadCheck;
+    let referring: PayloadFields | undefined;
     if (decoded !== undefined) {
         const reference = decoded.frame.storage;
+        if (reference.kind === "reference" && frameType !== SEALED) {
+            referring = decoded.frame;
+        }
         payload = budget.check(
             // The bytes of a sealed frame are checked as they stand (P8 7.2 step 1).
             decoded.frame.frameType === SEALED && budget.readerVersion >= 2n
@@ -529,6 +572,7 @@ function observeFrame(
             raw.fields?.storedPayload.length === 0
                 ? resolveReference(ordinary, storage.target, frameType)
                 : undefined;
+        if (target !== undefined) referring = raw.fields;
         payload =
             raw.fields === undefined ||
             (storage?.kind === "reference" && target === undefined) ||
@@ -559,26 +603,21 @@ function observeFrame(
             envelope = { error };
         }
     }
-    // The grammar decides only what stands before the first item deeper than the limit, at every
-    // registry version; a payload that holds no such item has no refusal to precede.
-    const refusedAt =
-        "frame" in envelope &&
-        CBOR_PAYLOAD_TYPES.has(envelope.frame.frameType) &&
-        payload.state.kind === "verified"
-            ? depthRefusal(payload.state.decoded, NESTING_LIMIT)
-            : undefined;
+    // Nothing of a part is judged for a broken link, a malformed envelope or a `keys` frame with
+    // other flags (P8-6), so no typed failure stands in place of a refusal for depth.
+    if (
+        link.state === "broken" ||
+        !("frame" in envelope) ||
+        (frameType === KEYS_FRAME &&
+            (envelope.frame.critical || envelope.frame.transparent))
+    ) {
+        refuseDeep(frameType, payload, budget.readerVersion);
+    }
     const typedFailure =
-        (refusedAt !== undefined ||
-            (frameType === STRUCTURAL_INDEX &&
-                budget.readerVersion >= 3n &&
-                registryVersion >= 3n)) &&
-        "frame" in envelope &&
-        payload.state.kind === "verified"
-            ? firstTypedFailure(
-                  envelope.frame.frameType,
-                  payload.state.decoded,
-                  refusedAt ?? payload.state.decoded.length,
-                  envelope.frame.content,
+        "frame" in envelope
+            ? typedFailureOf(
+                  envelope.frame,
+                  payload,
                   registryVersion,
                   budget.readerVersion,
               )
@@ -587,7 +626,7 @@ function observeFrame(
     const unknownTypeStopsFold =
         newer &&
         frameType !== undefined &&
-        frameType > PARITY &&
+        frameType > lastFrameType(budget.readerVersion) &&
         (decoded !== undefined
             ? decoded.frame.critical
             : data[(offsets ?? [])[1]] === 0xf5 &&
@@ -628,6 +667,7 @@ function observeFrame(
             stored: fields.stored,
             link,
             payload,
+            referring,
             decodedTotal: budget.totalRefused ? undefined : budget.total,
             typedFailure,
         },
@@ -1016,6 +1056,7 @@ function endAtResync(
     data: Uint8Array,
     lost: Boundary,
     offset: number,
+    readerVersion: bigint,
 ): void {
     const healed = healedLast(segment);
     if (healed !== undefined) {
@@ -1025,6 +1066,8 @@ function endAtResync(
             state: "broken",
             effectiveIdentifier: stored,
         };
+        refuseDeep(healed.frameType, healed.payload, readerVersion);
+        healed.typedFailure = undefined;
         segment.head = stored;
     }
     segment.endOffset = offset;
@@ -1073,7 +1116,13 @@ function recoverLostItem(
             : undefined;
     const candidate = walk.recover(scanner, start, lost, budget, parity);
     if (candidate?.kind === "accepted") {
-        endAtResync(segment, data, lost, candidate.offset);
+        endAtResync(
+            segment,
+            data,
+            lost,
+            candidate.offset,
+            budget.readerVersion,
+        );
         return candidate;
     }
     if (candidate?.kind === "parity") {

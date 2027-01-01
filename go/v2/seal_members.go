@@ -304,7 +304,9 @@ func openedMember(content, payload []byte, ordinal uint64) sealedFrameOutcome {
 	if failure := record.done(); failure != nil {
 		return malformedInner(reasonCode(failure.reason))
 	}
-	list := newFoldCursor(payload)
+	// The entries name no item as deep as the nesting limit, so one that is too deep
+	// fails here first.
+	list := newPayloadCursor(payload)
 	result.entries = foldColumn(list, func() (entry sealedMember) {
 		list.record(3)
 		copy(entry.digest[:], list.bytesOf(32))

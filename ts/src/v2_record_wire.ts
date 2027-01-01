@@ -83,7 +83,7 @@ function readLeaf(cursor: RdfCursor): Leaf {
 function readOption(cursor: RdfCursor): Leaf | null {
     const arity = cursor.array();
     requireRdf(arity > 0n, "wrong_length");
-    const code = cursor.code(2n);
+    const code = cursor.optionTag();
     requireRdf(arity === BigInt(code), "wrong_length");
     return code === 1 ? null : readLeaf(cursor);
 }

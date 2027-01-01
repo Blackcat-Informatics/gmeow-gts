@@ -39,7 +39,7 @@ pub(super) const SOURCE_INDEX: u64 = 26;
 /// The registry version that adds the `structural_index` frame type (P2 section 9b).
 pub(super) const STRUCTURAL_REGISTRY_VERSION: u64 = 3;
 /// The `storage` tag of `stored_reference` (P1 3.1a).
-const STORED_REFERENCE: u64 = 3;
+pub(super) const STORED_REFERENCE: u64 = 3;
 const DIGEST_HEAD: [u8; 2] = [0x58, 0x20];
 /// The `storage` element `[stored_plain]`.
 const PLAIN_STORAGE: [u8; 2] = [0x81, 0x01];
@@ -365,7 +365,7 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    fn registry_code(&mut self, last: u64, newer: bool) -> Result<u64, HeaderError> {
+    pub(super) fn registry_code(&mut self, last: u64, newer: bool) -> Result<u64, HeaderError> {
         self.code(if newer { u64::MAX } else { last })
     }
 
@@ -388,7 +388,10 @@ impl<'a> Decoder<'a> {
         })
     }
 
-    fn media_type_shape(&mut self) -> Result<(), HeaderError> {
+    fn option_shape<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, HeaderError>,
+    ) -> Result<(), HeaderError> {
         let error = self.error(MalformedReason::WrongLength);
         let size = self.head(4)?;
         if size == 0 {
@@ -398,7 +401,7 @@ impl<'a> Decoder<'a> {
         match tag {
             1 | 2 if size != tag => return Err(error),
             2 => {
-                self.text()?;
+                read(self)?;
             }
             1 => {}
             _ => {
@@ -414,7 +417,7 @@ impl<'a> Decoder<'a> {
     pub(super) fn string_index_content(&mut self) -> Result<(), HeaderError> {
         self.record(6)?;
         self.uint()?;
-        self.option(Self::uint)?;
+        self.option_shape(Self::uint)?;
         self.record(2)?;
         let algorithm = self.uint()?;
         self.byte_string((algorithm == 1).then_some(32))?;
@@ -511,7 +514,7 @@ impl<'a> Decoder<'a> {
                 b'd' => {
                     self.fixed::<32>()?;
                 }
-                b'm' => self.media_type_shape()?,
+                b'm' => self.option_shape(Self::text)?,
                 b'n' => {
                     self.record(2)?;
                     let algorithm = self.uint()?;
@@ -635,6 +638,8 @@ impl<'a> Decoder<'a> {
             None => self.uint()?,
         };
         let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
+        // The types `keys` and `sealed` fix their flags (P8-6), which a reader of registry version
+        // 1 does not know.
         let sealed_type = sealing && matches!(frame_type, KEYS | SEALED);
         let check_flags =
             versions.is_some() && (frame_type <= PARITY || sealed_type || version_three);

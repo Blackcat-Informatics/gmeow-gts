@@ -118,14 +118,18 @@ function registryCode(decoder: Decoder, last: bigint, newer: boolean): bigint {
     return decoder.code(newer ? (1n << 64n) - 1n : last);
 }
 
-function mediaTypeShape(decoder: Decoder): void {
+/**
+ * The shape of an option whose tag is judged with the values of its record: `[1]`, `[2, value]`
+ * read by `read`, or an array of closed items after any other tag.
+ */
+function optionShape(decoder: Decoder, read: (decoder: Decoder) => void): void {
     const error = decoder.error("wrong_length");
     const size = decoder.head(4);
     if (size === 0n) throw error;
     const tag = decoder.uint();
     if ((tag === 1n || tag === 2n) && size !== tag) throw error;
     if (tag === 2n) {
-        decoder.text();
+        read(decoder);
     } else if (tag !== 1n) {
         for (let index = 1n; index < size; index++) decoder.closedItem();
     }
@@ -163,7 +167,7 @@ export function frameContent(
     if (frameType === STRING_INDEX && version >= 3n) {
         decoder.record(6);
         decoder.uint();
-        decoder.option((reader) => reader.uint());
+        optionShape(decoder, (reader) => reader.uint());
         decoder.record(2);
         const algorithm = decoder.uint();
         decoder.byteString(algorithm === 1n ? 32 : undefined);
@@ -189,8 +193,8 @@ export function frameContent(
             decoder.byteString(32);
             decoder.record(2);
             decoder.record(2);
-            decoder.uint();
-            decoder.byteString(32);
+            const algorithm = decoder.uint();
+            decoder.byteString(algorithm === 1n ? 32 : undefined);
             decoder.uint();
             decoder.uint();
             decoder.uint();
@@ -230,7 +234,7 @@ export function frameContent(
         } else if (field === "d") {
             decoder.byteString(32);
         } else if (field === "m") {
-            mediaTypeShape(decoder);
+            optionShape(decoder, (reader) => reader.text());
         } else {
             decoder.record(2);
             const algorithm = decoder.uint();

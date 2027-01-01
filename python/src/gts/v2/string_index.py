@@ -142,7 +142,15 @@ def check_string_index_content(content: bytes | memoryview) -> StringIndexConten
     reader = _Decoder(content, 0, ContentError)
     reader.record(6)
     position = reader.uint()
-    member = reader.option(reader.uint)
+    start = reader.offset
+    size = reader.array()
+    if not size:
+        raise ContentError("wrong_length", start)
+    # A later version may add an option tag (P2-62), so the tag is judged as a code.
+    tag = content_code(reader, 2, 3)
+    if size != tag:
+        raise ContentError("wrong_length", start)
+    member = reader.uint() if tag == 2 else None
     reader.record(2)
     algorithm = content_code(reader, _BLAKE3_256, 3)
     digest = bytes(reader.bytes(32))

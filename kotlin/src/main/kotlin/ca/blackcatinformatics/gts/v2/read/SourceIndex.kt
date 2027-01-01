@@ -49,7 +49,7 @@ class SourceIndex internal constructor(val segment: Int, val position: Int, val 
 
 private data class Posting(val key: ByteKey, val position: ULong, val ordinal: ULong)
 
-private class IndexClaim(val family: ULong, val first: ULong, val count: ULong)
+internal class IndexClaim(val family: ULong, val first: ULong, val count: ULong)
 
 /** The decoded records of one ordinary frame, by reference; `available` when it is folded and no lost item stands before it. */
 private class SourceFrame(val frameType: ULong?, val records: Any?, val nextId: BigInteger, val hiddenBefore: ULong, val available: Boolean)
@@ -315,7 +315,7 @@ private fun forEachPosting(payload: WireBytes, take: (Posting) -> Unit) {
  * intervals of each family in the segment, and only a successful admission advances it. Throws [ContentError], or
  * [UnknownContentCode] for a code above the registry in a segment `newer` than the reader.
  */
-private fun admitSourceIndex(content: WireBytes, payload: WireBytes, ordinary: ULong, ends: MutableMap<ULong, ULong>, newer: Boolean): IndexClaim {
+internal fun admitSourceIndex(content: WireBytes, payload: WireBytes, ordinary: ULong, ends: MutableMap<ULong, ULong>, newer: Boolean): IndexClaim {
     val decoder = Decoder(content, 0, ::ContentError)
     decoder.record(5)
     val family = contentCode(decoder, LAST_FAMILY, newer)

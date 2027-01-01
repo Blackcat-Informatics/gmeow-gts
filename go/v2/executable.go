@@ -128,10 +128,22 @@ func (c descriptorCursor) grants() (out []FrozenField) {
 }
 
 func parseDescriptor(data []byte, newer bool) (OperationDescriptor, *contentFailure) {
-	if len(data) > 1<<20 {
+	return decodeDescriptor(data, uint64(len(data)), newer)
+}
+
+// decodeDescriptor reads the descriptor of a payload of size bytes from data, which
+// holds the payload or its first bytes.
+func decodeDescriptor(data []byte, size uint64, newer bool) (OperationDescriptor, *contentFailure) {
+	if size > 1<<20 {
 		return OperationDescriptor{}, &contentFailure{reason: OutOfRange}
 	}
-	c := descriptorCursor{newFoldCursor(data), newer}
+	c := descriptorCursor{newPayloadCursor(data), newer}
+	d := c.descriptor()
+	return d, c.done()
+}
+
+// descriptor reads the fields of the single descriptor record in order (P12-9).
+func (c descriptorCursor) descriptor() OperationDescriptor {
 	c.record(15)
 	d := OperationDescriptor{
 		Operation: c.label(4096), Code: c.asset(true), Entry: c.label(255), Runtime: c.label(255), ABI: c.positive(),
@@ -140,7 +152,7 @@ func parseDescriptor(data []byte, newer bool) (OperationDescriptor, *contentFail
 	}
 	c.record(5)
 	d.Limits = OperationLimits{c.uint(), c.uint(), c.uint(), c.uint(), c.uint()}
-	return d, c.done()
+	return d
 }
 
 // revision reads a revision in 1 to last. A greater one is an unknown value in a segment
@@ -153,14 +165,15 @@ func (c *foldCursor) revision(last uint64, newer bool) {
 	c.check(revision >= 1 && revision <= last, OutOfRange)
 }
 
-// checkExecutable checks the revision and then the descriptor record of an executable (P12-4).
-func checkExecutable(content, decoded []byte, newer bool) *contentFailure {
+// checkExecutable checks the revision and then the descriptor record of an executable whose
+// payload has size bytes, of which payload holds all or the first (P12-4).
+func checkExecutable(content, payload []byte, size uint64, newer bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(1)
 	c.revision(1, newer)
 	if failure := c.done(); failure != nil {
 		return failure
 	}
-	_, failure := parseDescriptor(decoded, newer)
+	_, failure := decodeDescriptor(payload, size, newer)
 	return failure
 }

@@ -369,9 +369,11 @@ export interface InnerRecord {
  * `sealed_inner` (P8-32), the bytes after it are exactly `padme(n) - n` zeros (P8-31), and the
  * field rules that read the envelope alone hold (P8-33).
  *
- * When the segment declares a registry above the reader's, an inner
- * type the reader does not hold is `unknown` and gives no violation (P8-32); its content is
- * skipped as an item.
+ * When the segment declares a registry above the reader's, an inner type the reader does not hold
+ * is `unknown` and gives no violation (P8-32); its content is skipped as an item. A storage tag
+ * that the reader does not hold is then the `codec` of the record, which step 9 does not hold
+ * either. A reader of registry version 3 or later refuses a record whose first item deeper than
+ * the nesting limit is not preceded by a violation (`too_deep`; P8 7.2, DEPTH).
  */
 export type InnerParse =
     | { tag: "record"; record: InnerRecord }
@@ -379,15 +381,86 @@ export type InnerParse =
     | { tag: "malformed"; reason: InnerReason }
     | { tag: "too_deep" };
 
-/** The first byte of the first item of the inner record deeper than the nesting limit. */
-function refusedDepth(plaintext: Uint8Array): number | undefined {
-    try {
-        itemEnd(plaintext, 0, NESTING_LIMIT);
-    } catch (error) {
-        if (!(error instanceof FramingError)) throw error;
-        if (error.reason === "nesting_depth") return error.examinedEnd;
+/** The inner record at the start of `bytes`, and whether the reader holds its type and storage. */
+function innerFields(
+    bytes: Uint8Array,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): { record: InnerRecord; unknown: boolean; knownStorage: boolean } {
+    const newer = registryVersion > readerVersion;
+    const decoder = new Decoder(bytes, 0);
+    let unknown = false;
+    decoder.record(6);
+    // The errors of a value stand at the value, so each is formed before the value is read.
+    const unregisteredType = decoder.error("unregistered_value");
+    const forbiddenType = decoder.error("forbidden_combination");
+    const innerType = decoder.uint();
+    const contentStart = decoder.offset;
+    if (innerType >= 1n && innerType <= 9n) {
+        frameContent(decoder, INNER_FRAME_TYPE[Number(innerType)]);
+    } else if (innerType === INNER_SEALED_MEMBERS) {
+        decoder.record(2);
+        decoder.uint();
+        decoder.uint();
+    } else if (innerType === INNER_SNAPSHOT && readerVersion >= 3n) {
+        if (registryVersion < 3n) throw forbiddenType;
+        decoder.record(0);
+    } else if (innerType === 0n || !newer) {
+        throw unregisteredType;
+    } else {
+        // A type this reader does not hold, in a newer segment: its content is an item.
+        unknown = true;
+        decoder.closedItem();
     }
-    return undefined;
+    const content = new Uint8Array(
+        bytes.subarray(contentStart, decoder.offset),
+    );
+    const decodedLength = decoder.uint();
+    const payloadDigest = decoder.byteString(DIGEST_LENGTH);
+    const { codec, knownStorage } = innerStorage(decoder, newer, readerVersion);
+    const payload = decoder.byteString();
+    return {
+        record: {
+            innerType,
+            content,
+            decodedLength,
+            payloadDigest,
+            codec,
+            payload,
+        },
+        unknown,
+        knownStorage,
+    };
+}
+
+/** The `sealed_storage` of an inner record (P8 6.6, P8-32). */
+function innerStorage(
+    decoder: Decoder,
+    newer: boolean,
+    readerVersion: bigint,
+): { codec: bigint | undefined; knownStorage: boolean } {
+    const wrongLength = decoder.error("wrong_length");
+    const arity = decoder.head(4);
+    if (arity === 0n) throw wrongLength;
+    const unregistered = decoder.error("unregistered_value");
+    const forbidden = decoder.error("forbidden_combination");
+    const tag = decoder.uint();
+    if (tag === 1n || tag === 2n) {
+        if (arity !== tag) throw wrongLength;
+        if (tag === 1n) return { codec: undefined, knownStorage: true };
+        const unregisteredCodec = decoder.error("unregistered_value");
+        const codec = decoder.uint();
+        if (codec === 0n || (codec > ZSTD_CODEC && !newer))
+            throw unregisteredCodec;
+        return { codec, knownStorage: true };
+    }
+    // An inner record has no `stored_reference`, which registry version 3 adds (P1-40b).
+    if (tag === 3n && readerVersion >= 3n) throw forbidden;
+    if (tag > 2n && newer) {
+        for (let index = 1n; index < arity; index++) decoder.closedItem();
+        return { codec: tag, knownStorage: false };
+    }
+    throw unregistered;
 }
 
 export function parseSealedInner(
@@ -395,103 +468,68 @@ export function parseSealedInner(
     registryVersion: bigint,
     readerVersion: bigint = READER_REGISTRY_VERSION,
 ): InnerParse {
-    const decoder = new Decoder(plaintext, 0);
-    let record: InnerRecord;
-    let unknown = false;
-    let compressed = false;
-    // For a reader of version 3 the record is a root of its own for the depth count (P8 7.2).
-    const refused = readerVersion >= 3n ? refusedDepth(plaintext) : undefined;
+    let end: number;
     try {
-        decoder.record(6);
-        const innerType = decoder.uint();
-        const contentStart = decoder.offset;
-        if (innerType >= 1n && innerType <= 9n) {
-            frameContent(decoder, INNER_FRAME_TYPE[Number(innerType)]);
-        } else if (innerType === INNER_SEALED_MEMBERS) {
-            decoder.record(2);
-            decoder.uint();
-            decoder.uint();
-        } else if (innerType === INNER_SNAPSHOT && readerVersion >= 3n) {
-            if (registryVersion < 3n)
-                return { tag: "malformed", reason: "forbidden_combination" };
-            decoder.record(0);
-        } else if (innerType === 0n || registryVersion <= readerVersion) {
-            throw decoder.error("unregistered_value");
-        } else {
-            // A type this reader does not hold, in a newer segment: its content is an item.
-            unknown = true;
-            decoder.closedItem();
+        end = itemEnd(
+            plaintext,
+            0,
+            readerVersion >= 3n ? NESTING_LIMIT : undefined,
+        );
+    } catch (error) {
+        if (!(error instanceof FramingError)) throw error;
+        // The plaintext holds no complete item, whatever keeps its first item from an end.
+        if (error.reason !== "nesting_depth")
+            return { tag: "malformed", reason: "wrong_length" };
+        // A read that needs the refused item or a later byte fails at the end of the prefix.
+        const refused = error.examinedEnd;
+        try {
+            innerFields(
+                plaintext.subarray(0, refused),
+                registryVersion,
+                readerVersion,
+            );
+        } catch (failure) {
+            if (!(failure instanceof HeaderError)) throw failure;
+            // A violation that the bytes before the refused item decide stands.
+            if (failure.offset < refused)
+                return { tag: "malformed", reason: failure.reason };
         }
-        const content = plaintext.subarray(contentStart, decoder.offset);
-        const decodedLength = decoder.uint();
-        const payloadDigest = decoder.byteString(DIGEST_LENGTH);
-        // The storage record: its tag is judged before the length that the tag fixes (P8-32).
-        const storageLength = decoder.head(4);
-        if (storageLength === 0n) throw decoder.error("wrong_length");
-        const tagError = decoder.error("unregistered_value");
-        const tag = decoder.uint();
-        if (tag === 0n) throw tagError;
-        const newer = registryVersion > readerVersion;
-        let codec: bigint | undefined;
-        if (tag === 3n && readerVersion >= 3n) {
-            return { tag: "malformed", reason: "forbidden_combination" };
-        } else if (tag === 1n) {
-            if (storageLength !== 1n) throw decoder.error("wrong_length");
-        } else if (tag === 2n) {
-            if (storageLength !== 2n) throw decoder.error("wrong_length");
-            const codecError = decoder.error("unregistered_value");
-            codec = decoder.uint();
-            if (codec === 0n || (codec !== ZSTD_CODEC && !newer)) {
-                throw codecError;
-            }
-            compressed = true;
-        } else {
-            // A tag that the reader does not hold is judged at step 9 in a newer segment.
-            if (!newer) throw tagError;
-            for (let item = 1n; item < storageLength; item++) {
-                decoder.closedItem();
-            }
-            codec = tag;
-        }
-        const payload = decoder.byteString();
-        record = {
-            innerType,
-            content: new Uint8Array(content),
-            decodedLength,
-            payloadDigest,
-            codec,
-            payload,
-        };
+        return { tag: "too_deep" };
+    }
+    let parsed: ReturnType<typeof innerFields>;
+    try {
+        parsed = innerFields(
+            plaintext.subarray(0, end),
+            registryVersion,
+            readerVersion,
+        );
     } catch (error) {
         if (error instanceof HeaderError) {
-            // A violation that the bytes before the refused item decide stands.
-            return refused !== undefined && error.offset >= refused
-                ? { tag: "too_deep" }
-                : { tag: "malformed", reason: error.reason };
+            return { tag: "malformed", reason: error.reason };
         }
         throw error;
     }
-    if (refused !== undefined) return { tag: "too_deep" };
-    const end = decoder.offset;
-    const padding = padmeLength(end) - end;
+    const { record, unknown, knownStorage } = parsed;
     const rest = plaintext.subarray(end);
-    if (rest.length !== padding || rest.some((byte) => byte !== 0)) {
+    if (
+        rest.length !== padmeLength(end) - end ||
+        rest.some((byte) => byte !== 0)
+    ) {
         return { tag: "malformed", reason: "padding" };
     }
-    // The field rules that read the envelope alone (P8-33).
-    if (!unknown) {
-        if (record.innerType === 8n && record.decodedLength !== 0n) {
-            return { tag: "malformed", reason: "out_of_range" };
-        }
-        if (record.innerType === INNER_SNAPSHOT && compressed) {
-            return { tag: "malformed", reason: "forbidden_combination" };
-        }
+    if (record.innerType === 8n && record.decodedLength !== 0n) {
+        return { tag: "malformed", reason: "out_of_range" };
     }
-    if (compressed && record.decodedLength === 0n) {
+    // A compressed payload is not empty (P1-35), and that of a snapshot is refused before it is
+    // decoded (P8-66).
+    if (
+        knownStorage &&
+        record.codec !== undefined &&
+        (record.decodedLength === 0n || record.innerType === INNER_SNAPSHOT)
+    ) {
         return { tag: "malformed", reason: "forbidden_combination" };
     }
-    if (unknown) return { tag: "unknown", record };
-    return { tag: "record", record };
+    return { tag: unknown ? "unknown" : "record", record };
 }
 
 /** The outcome of step 9 of P8 7.2 for an inner payload, in the reasons of P1. */
@@ -499,7 +537,7 @@ export type InnerPayloadOutcome =
     | { tag: "verified"; decoded: Uint8Array }
     | {
           tag: "exceeds_capacity";
-          reason: "decoded_size" | "total_decoded";
+          reason: "decoded_size" | "total_decoded" | "nesting_depth";
           count: bigint;
       }
     | { tag: "unknown_codec" }

@@ -1408,14 +1408,26 @@ fn a_triple_on_a_triple_without_a_key_is_not_compared() {
 }
 
 /// The payload check of an index is made whatever the fold (P5 4.3): after a frame that stops it, an
-/// index that names a later frame type before an item that is too deep is refused for its depth (P1
-/// 6.3a), and the segment is only unchecked.
+/// index that names a later frame type before an item that is too deep is refused for its depth, and
+/// the segment is only unchecked. A later code is read past there, so a failure between it and the
+/// item that is too deep stands in place of the refusal (P1 6.3a, SHALLOW FINDINGS).
 #[test]
 fn an_index_after_a_stop_is_refused_for_its_depth() {
     let covered = format!("82005820{}", "00".repeat(32));
-    let payload = format!("868182181b0100{}00", "81".repeat(1100));
-    let stopping = plain("1863f5f4", "80", "");
-    let file = chained(4, &[stopping, plain("0ff4f4", &covered, &payload)]);
+    let deep = "81".repeat(1100);
+    let stopping = || plain("1863f5f4", "80", "");
+    // The directory is an unsigned integer, a failure before the item that is too deep.
+    let failing = format!("868182181b0100{deep}00");
+    let file = chained(4, &[stopping(), plain("0ff4f4", &covered, &failing)]);
+    for access in [ReadAccess::Whole, ReadAccess::Forward] {
+        let (found, states) = observed(&file_result(&file, access));
+        assert!(found.contains(&(7, Some(4))), "{access:?}: {found:?}");
+        assert!(!found.contains(&(20, Some(100))), "{access:?}: {found:?}");
+        assert_eq!(states[1][1], 1, "{access:?}: the payload is verified");
+    }
+    // The directory names a graph of a later kind, whose fields hold the item that is too deep.
+    let payload = format!("868182181b0181828209{deep}00");
+    let file = chained(4, &[stopping(), plain("0ff4f4", &covered, &payload)]);
     for access in [ReadAccess::Whole, ReadAccess::Forward] {
         let result = file_result(&file, access);
         let (found, states) = observed(&result);

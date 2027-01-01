@@ -423,7 +423,7 @@ type FrameResult struct {
 	Fold       FoldRecord
 	Rebuilds   []RebuildResult
 	Findings   []Finding
-	// refusedBeforeContent is true when a check before the content phase gave the frame of a
-	// forward read its malformed_value.
+	// refusedBeforeContent is true when a check before the content phase gave the frame its
+	// malformed_value. The result of a forward read withdraws any later one at P8-28.
 	refusedBeforeContent bool
 }

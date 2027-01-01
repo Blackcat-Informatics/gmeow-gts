@@ -186,7 +186,8 @@ GtsV2SealedOpening >> keysFrame: item at: index ordinal: ordinal [
 	(event link = #broken or: [ event payload state ~= #verified ]) ifTrue: [ ^ self ].
 	envelope payload sealedStorageTag = 1 ifFalse: [ frame malformed: 'forbidden_combination'. ^ self ].
 	counts first + counts second >= 1 ifFalse: [ frame malformed: 'out_of_range'. ^ self ].
-	payload := event payload decoded.
+	"A payload with an item deeper than the nesting bound fails this grammar before that item."
+	payload := event payload deepBytes ifNil: [ event payload decoded ].
 	parsed := [ GtsV2SealedTyped keysPayload: payload newer: registry > reader ]
 		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
 	entries := parsed first.
@@ -275,13 +276,12 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 	envelope := event frame.
 	frame := self newFrameFor: item ordinal: ordinal.
 	(self isMalformed: frame event: event) ifTrue: [ ^ self ].
-	"Step 1: the link and the payload check, which need no key."
+	"Step 1: the link and the payload check, which need no key. After a broken link the outcome of the payload check is the one that the wire read reports."
 	event link = #broken ifTrue: [ frame opaqueReason: 6. ^ self ].
 	event payload state = #damaged ifTrue: [ frame opaqueReason: 1. ^ self ].
 	event payload state = #unchecked ifTrue: [ frame opaqueReason: 7. ^ self ].
 	"Step 2: the clear content, P8-19 to P8-22 in order."
-	content := [ GtsV2SealedTyped sealedContent: envelope content ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
+	content := GtsV2SealedTyped sealedContent: envelope content.
 	storageTag := envelope payload sealedStorageTag.
 	storageTag = 1 ifFalse: [ frame malformed: 'forbidden_combination'. ^ self ].
 	keyIndex := content first.
@@ -321,7 +321,7 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 		frame payloadState: #damaged.
 		frame opaqueReason: 1.
 		^ self ].
-	self openInner: plain of: frame event: event keyIndex: keyIndex
+	self openInner: plain of: frame keyIndex: keyIndex
 ]
 
 { #category : #'sealed frames' }
@@ -404,11 +404,11 @@ GtsV2SealedOpening >> zstdHeaderFor: decodedLength [
 ]
 
 { #category : #'inner frame' }
-GtsV2SealedOpening >> openInner: plain of: frame event: event keyIndex: keyIndex [
+GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
 	"Steps 8 to 10 of P8 7.2 on the padded plaintext P of a sealed frame that the cipher and the commitment accepted."
 	| record padding length refusal decoded header |
 	record := [ [ GtsV2SealedInnerRecord parse: plain registry: registry reader: reader refusedAt: (self depthRefusalIn: plain) ]
-		on: GtsV2FramingError do: [ :error | ^ self tooDeep: frame ] ]
+		on: GtsV2FramingError do: [ :error | ^ frame refuseDepth ] ]
 		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
 	padding := plain copyFrom: record itemLength + 1 to: plain size.
 	(padding size = ((GtsV2SealedTyped padme: record itemLength) - record itemLength)
@@ -445,8 +445,7 @@ GtsV2SealedOpening >> openInner: plain of: frame event: event keyIndex: keyIndex
 		ifFalse: [ self damaged: frame reason: 'payload_digest'. ^ self ].
 	"The inner frame stands once steps 8 and 9 have passed (P8 6.7), so a terms frame refused for its depth reserves its ids (P3 2.1)."
 	frame inner: (GtsV2SealedInner record: record payload: decoded).
-	(self isTooDeep: decoded record: record event: event) ifTrue: [ ^ self tooDeep: frame ].
-	self foldInner: record decoded: decoded of: frame event: event keyIndex: keyIndex
+	self foldInner: record decoded: decoded of: frame keyIndex: keyIndex
 ]
 
 { #category : #'inner frame' }
@@ -455,42 +454,14 @@ GtsV2SealedOpening >> depthRefusalIn: root [
 	^ reader >= 3 ifTrue: [ GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: root ]
 ]
 
-{ #category : #'inner frame' }
-GtsV2SealedOpening >> tooDeep: frame [
-	"P8 7.2, DEPTH: a refusal for depth is no failed opening."
-	frame add: 20 reason: (GtsV2SealedFinding reasonCodeOf: 'nesting_depth') count: GtsV2CborWalker nestingLimit + 1.
-	frame payloadState: { #unchecked. 2 }.
-	frame opaqueReason: 7
-]
-
-{ #category : #'inner frame' }
-GtsV2SealedOpening >> isTooDeep: decoded record: record event: event [
-	"Whether the decoded inner payload is refused for its depth: as for a clear frame, a failure of the typed grammar that the bytes before the refused item decide stands without a refusal. The grammar of a member index is shallower than the bound."
-	| position clear |
-	(record type = 10 or: [ record type > (GtsV2SealedInnerRecord lastTypeFor: reader) ]) ifTrue: [ ^ false ].
-	position := self depthRefusalIn: decoded.
-	position ifNil: [ ^ false ].
-	clear := self clearEventOf: record decoded: decoded for: event.
-	^ clear hasTypedPayload and: [ (clear typedFailureIn: decoded before: position reader: reader) isNil ]
-]
-
-{ #category : #'inner frame' }
-GtsV2SealedOpening >> clearEventOf: record decoded: decoded for: event [
-	"The clear frame that the inner frame of a sealed frame stands for (P8 6.7), a snapshot frame for the inner type of that label (P8-66)."
-	| type |
-	type := record type = 11 ifTrue: [ 19 ] ifFalse: [ GtsV2SealedInnerRecord frameTypeOf: record type ].
-	^ event sealedInnerFrame: (event frame sealedInnerType: type content: record content critical: true) decoded: decoded
-]
-
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame event: event keyIndex: keyIndex [
-	"Step 10 of P8 7.2 for the inner types that are no frame types: a member index by P8-43 and a snapshot by P8-66. An inner type above the registry of the reader is critical and unsupported (P8-33). The other inner types are judged as the clear frame of the same type by the typed fold of the reader (GtsV2SealedReader), and the members of a pack are counted here for P8-62."
+GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame keyIndex: keyIndex [
+	"Step 10 of P8 7.2. A sealed member index is judged here by P8-43, and its grammar is shallower than the nesting bound; an inner type above the registry of the reader is critical and unsupported (P8-33). The other inner types, and a payload with an item deeper than the bound, are judged as the clear frame of the same type by the typed fold of the reader (GtsV2SealedReader). The members of a pack are counted here for P8-62."
 	record type > (GtsV2SealedInnerRecord lastTypeFor: reader) ifTrue: [ ^ frame markUnsupported ].
-	record type = 9 ifTrue: [ ^ self countPack: record decoded: decoded of: frame ].
 	record type = 10 ifTrue: [ ^ self foldMembers: record decoded: decoded of: frame keyIndex: keyIndex ].
-	record type = 11 ifTrue: [
-		((self clearEventOf: record decoded: decoded for: event) typedOutcomeIn: decoded before: nil reader: reader)
-			ifNotNil: [ :reason | reason == #unknown ifTrue: [ frame markUnsupported ] ifFalse: [ frame malformed: reason ] ] ]
+	"The payload of an external blob is no CBOR root (P1 6.3a)."
+	record type = 8 ifFalse: [ frame inner deep: (self depthRefusalIn: decoded) notNil ].
+	(record type = 9 and: [ frame inner isDeep not ]) ifTrue: [ self countPack: record decoded: decoded of: frame ]
 ]
 
 { #category : #'sealed frames' }

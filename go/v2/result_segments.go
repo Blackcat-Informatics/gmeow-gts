@@ -94,6 +94,8 @@ func (b *resultBuild) frame(index, position int, commits map[int][]stepFinding, 
 		Fold:       b.foldState(index, position),
 		Rebuilds:   b.rebuilds(index, position),
 		Findings:   b.frameFindingList(index, position, commits),
+
+		refusedBeforeContent: frame.refusedBeforeContent(),
 	}
 	return result
 }

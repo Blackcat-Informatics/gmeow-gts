@@ -10,6 +10,7 @@ charge exactly that total and return exactly that answer record.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import cbor2
@@ -18,11 +19,13 @@ import zstandard
 
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, read_content
-from gts.v2.header import Header
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.sparse import Query, encode_answer, read_by_range
 from gts.v2.writer import SegmentWriter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import REGISTRY_1, HistoricalSegmentWriter  # noqa: E402
 
 P7 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
 
@@ -114,7 +117,11 @@ def test_sparse_frame_type_precedes_placement(kind: int, reason: str) -> None:
 @pytest.mark.parametrize("version", [1, 3])
 def test_an_unregistered_suppression_code_fails_the_payload_check(version: int) -> None:
     """A frame that a full read leaves opaque is not verified (P7 3.9, check 4)."""
-    writer = SegmentWriter(Header(registry_version=version), collect_index=True)
+    writer = (
+        SegmentWriter(collect_index=True)
+        if version == 3
+        else HistoricalSegmentWriter(REGISTRY_1, collect_index=True)
+    )
     iri = cbor2.dumps([[[1, [0], [3], b"a:b"]], []])
     writer.append(1, [0, [[1, 1]], 2, 1], iri)
     writer.append(*encode_rows([QuadRow(0, 0, 0)]))

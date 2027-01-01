@@ -8,7 +8,7 @@ Class {
 
 { #category : #parsing }
 GtsV2SealedMembers class >> entriesOf: payload content: content ordinal: ordinal [
-	"The member entries of a sealed member index (P8 8.3) judged by P8-43: the payload is E of list(member_entry) with every entry typed, entry_count equals the length of the list, first is below the frame's ordinal, and the entries stand in order without repetition. Answers { first. entries } with entries as { unit digest. pack ordinal. member index }, or signals GtsV2EnvelopeError with the reason of the first violation."
+	"The member entries of a sealed member index (P8 8.3) judged by P8-43: the payload is E of list(member_entry) with every entry typed, entry_count equals the length of the list, first is below the frame's ordinal, and the entries stand in order without repetition. Answers { first. entries } with entries as { unit digest. pack ordinal. member index }, or signals GtsV2EnvelopeError with the reason of the first violation; the grammar is judged in the order of the bytes."
 	| cursor entries fields first count |
 	fields := (GtsV2Field
 		walker: (GtsV2CborWalker on: content)
@@ -16,17 +16,14 @@ GtsV2SealedMembers class >> entriesOf: payload content: content ordinal: ordinal
 		to: content size + 1) fields: 2.
 	first := fields next uint.
 	count := fields next uint.
-	entries := OrderedCollection new.
 	cursor := GtsV2PayloadCursor on: payload.
-	[
-		(cursor readHead: 4) timesRepeat: [
-			| start |
-			cursor requireArray: 3.
-			start := cursor readDigest.
-			entries add: { payload copyFrom: start to: start + 31. cursor readHead: 0. cursor readHead: 0 } ].
-		cursor requireEnd ]
+	entries := OrderedCollection new.
+	[ (cursor readHead: 4) timesRepeat: [
+		cursor requireArray: 3.
+		entries add: { cursor readByteStringOfSize: 32. cursor readHead: 0. cursor readHead: 0 } ].
+	cursor requireEnd ]
 		on: GtsV2FramingError
-		do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
+		do: [ :error | GtsV2EnvelopeError signal: (error messageText = 'torn_tail' ifTrue: [ 'wrong_length' ] ifFalse: [ 'wrong_type' ]) ].
 	count = entries size ifFalse: [ GtsV2EnvelopeError signal: 'inconsistent_counts' ].
 	first >= ordinal ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	entries overlappingPairsDo: [ :before :after |

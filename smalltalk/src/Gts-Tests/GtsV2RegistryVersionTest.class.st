@@ -747,30 +747,30 @@ GtsV2RegistryVersionTest >> testASealedSegmentClaimsNoCanonicalFormAndHoldsNoInd
 
 { #category : #tests }
 GtsV2RegistryVersionTest >> testAViolationBeforeAnItemThatIsTooDeepStandsInPlaceOfTheRefusal [
-	"P1 6.3a, SHALLOW FINDINGS: a content record outside its shape and an item of the payload that the bytes before the item at depth 1025 refuse keep their finding, and the payload stays verified. A violation after that item is never judged."
+	"P1 6.3a, SHALLOW FINDINGS: an item of the payload that the bytes before the item at depth 1025 refuse keeps its finding, and the payload stays verified. A violation after that item is never judged. The shape of the content record is a field rule of the envelope (P1 3.1), whose finding stands beside the refusal."
 	| nested |
 	nested := [ :depth | (String new: depth - 1 * 2 withAll: $1) copyReplaceAll: '11' with: '81' ].
 	#(
-		('01f5f4' '80' '8202' 1024 '' #(7 5))
-		('0ff4f4' '80' '8202' 1024 '' #(7 5))
-		('15f4f4' '80' '8202' 1024 '' #(7 5))
-		('1819f4f4' '80' '8202' 1024 '' #(7 5))
-		('13f4f4' '8101' '8202' 1024 '' #(7 5))
-		('13f4f4' '80' '8202a180' 1024 '' #(7 4))
-		('13f4f4' '80' '8202c1' 1023 '' #(7 4))
-		('13f4f4' '80' '820282f6' 1023 '' #(7 4))
-		('13f4f4' '80' '820282' 1023 'f6' #(20 100))
-		('13f4f4' '80' '8202' 1024 '' #(20 100)) ) do: [ :row |
+		('01f5f4' '80' '8202' 1024 '' #(#(7 5) #(20 100)))
+		('0ff4f4' '80' '8202' 1024 '' #(#(7 5) #(20 100)))
+		('15f4f4' '80' '8202' 1024 '' #(#(7 5) #(20 100)))
+		('1819f4f4' '80' '8202' 1024 '' #(#(7 5) #(20 100)))
+		('13f4f4' '8101' '8202' 1024 '' #(#(7 5) #(20 100)))
+		('13f4f4' '80' '8202a180' 1024 '' #(#(7 4)))
+		('13f4f4' '80' '8202c1' 1023 '' #(#(7 4)))
+		('13f4f4' '80' '820282f6' 1023 '' #(#(7 4)))
+		('13f4f4' '80' '820282' 1023 'f6' #(#(20 100)))
+		('13f4f4' '80' '8202' 1024 '' #(#(20 100))) ) do: [ :row |
 		| header file body |
 		header := self headerAt: 3.
 		body := GtsHex decode: (row at: 3) , (nested value: (row at: 4)) , '80' , (row at: 5).
 		file := header , (self
 			longFrameAfter: (self headerIdentifier: header) type: row first content: row second payload: body).
 		#( 'whole' 'forward' ) do: [ :access |
-			self assert: (self findingsIn: file access: access) equals: { row last }.
+			self assert: (self findingsIn: file access: access) equals: row last.
 			self
 				assert: ((((self segmentsIn: file access: access) first at: 17) first at: 6) asArray)
-				equals: (row last first = 7 ifTrue: [ #(1) ] ifFalse: [ #(3 2) ]) ] ]
+				equals: (row last last first = 7 ifTrue: [ #(1) ] ifFalse: [ #(3 2) ]) ] ]
 ]
 
 { #category : #tests }

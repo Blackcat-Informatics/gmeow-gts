@@ -31,12 +31,7 @@ const PACK = 13n;
 const INDEX = 15n;
 
 const UINT_MAX = (1n << 64n) - 1n;
-import {
-    lastFrameType,
-    SNAPSHOT,
-    STRING_INDEX,
-    STRUCTURAL_INDEX,
-} from "./v2_frame.js";
+import { lastFrameType, STRING_INDEX, STRUCTURAL_INDEX } from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
 const LATEST_SECOND = 253402300799n;
 const MAX_NANOSECOND = 999999999n;
@@ -498,7 +493,13 @@ export function stringIndexContent(content: Uint8Array): StringIndexBinding {
     const decoder = new Decoder(content, 0);
     decoder.record(6);
     const targetPosition = decoder.uint();
-    const member = decoder.option((reader) => reader.uint());
+    // The tag of the member is an enumeration as the other codes of the record are (P2-62).
+    const start = decoder.offset;
+    const size = decoder.head(4);
+    if (size === 0n) fail("wrong_length", start);
+    const tag = contentCode(decoder, 2);
+    if (BigInt(tag) !== size) fail("wrong_length", start);
+    const member = tag === 2 ? decoder.uint() : undefined;
     decoder.record(2);
     const algorithm = BigInt(contentCode(decoder, 1));
     const digest = decoder.byteString(32);
@@ -779,17 +780,6 @@ export function firstPayloadFailure(
             case STRING_INDEX:
                 if (content !== undefined) stringIndexContent(content);
                 judge = (bytes) => void stringIndexPayload(bytes);
-                break;
-            case SNAPSHOT:
-                // The content record fails before any payload byte; the body is one item of
-                // the closed grammar (P1 6.3a, P10 4.1).
-                if (content !== undefined) new Decoder(content, 0).record(0);
-                judge = (bytes) => {
-                    const decoder = new Decoder(bytes, 0);
-                    decoder.record(2);
-                    uintFrom(decoder, 1n, 3n);
-                    decoder.closedItem();
-                };
                 break;
             case INDEX:
             case STRUCTURAL_INDEX:

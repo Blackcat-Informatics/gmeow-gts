@@ -19,33 +19,32 @@ GtsV2SealedTyped class >> bytes: field size: size [
 { #category : #parsing }
 GtsV2SealedTyped class >> keysPayload: bytes newer: newer [
 	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes. A cipher or a suite that only a newer segment can hold is no violation (P8-59)."
-	| grammar cursor entries recipients |
+	| cursor entries recipients |
 	cursor := GtsV2PayloadCursor on: bytes.
-	grammar := GtsV2MetadataGrammar new cursor: cursor; yourself.
-	entries := OrderedCollection new.
-	recipients := OrderedCollection new.
-	[
-		cursor requireArray: 2.
+	^ [ cursor requireArray: 2.
+		entries := OrderedCollection new.
 		(cursor readHead: 4) timesRepeat: [
-			| key cipher |
 			cursor requireArray: 3.
-			key := grammar octetsOfSize: 32.
-			cipher := self assigned: (cursor readHead: 0) newer: newer.
-			entries add: { key. cipher. (grammar octetsOfSize: nil) } ].
+			entries add: { cursor readByteStringOfSize: 32. self codeFrom: cursor newer: newer. cursor readByteString } ].
+		recipients := OrderedCollection new.
 		(cursor readHead: 4) timesRepeat: [
-			| suite |
 			cursor requireArray: 5.
-			suite := self assigned: (cursor readHead: 0) newer: newer.
-			recipients add: { suite. (grammar octetsOfSize: 32). (grammar octetsOfSize: 32).
-				(grammar octetsOfSize: nil). (grammar octetsOfSize: nil) } ].
-		cursor requireEnd ]
-		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
-	^ { entries asArray. recipients asArray }
+			recipients add: {
+				self codeFrom: cursor newer: newer.
+				cursor readByteStringOfSize: 32.
+				cursor readByteStringOfSize: 32.
+				cursor readByteString.
+				cursor readByteString } ].
+		cursor requireEnd.
+		{ entries asArray. recipients asArray } ]
+		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ]
 ]
 
 { #category : #parsing }
-GtsV2SealedTyped class >> assigned: code newer: newer [
-	"A cipher or suite code: 1, or a later code in a newer segment."
+GtsV2SealedTyped class >> codeFrom: cursor newer: newer [
+	"A cipher or suite code; the reader holds the code 1 alone."
+	| code |
+	code := cursor readHead: 0.
 	(code = 0 or: [ newer not and: [ code ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	^ code
 ]

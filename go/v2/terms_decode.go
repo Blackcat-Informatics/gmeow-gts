@@ -155,6 +155,15 @@ func reservedTermRuns(content []byte, expectedBase idBound, newer bool) []termRu
 	return runs
 }
 
+// termBlockSizes are the array sizes of the block of each kind.
+var termBlockSizes = [...]uint64{4, 7, 2, 4, 6, 2, 3}
+
+const (
+	oldestSecond  = -62135596800
+	latestSecond  = 253402300799
+	maxNanosecond = 999999999
+)
+
 // foldTermBlock is a block of the payload of a terms frame before its terms are formed.
 type foldTermBlock struct {
 	kind     uint64
@@ -395,7 +404,7 @@ func decodeTerms(content, payload []byte, expectedBase idBound, budget *formedBu
 		return nil, failure
 	}
 
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(2)
 	blocks := foldColumn(c, func() foldTermBlock { return readTermBlock(c, newer) })
 	languages := foldColumn(c, c.textValue)

@@ -169,6 +169,19 @@ GtsV2SealedFrame >> malformed: reasonName [
 	opaqueReason := 2
 ]
 
+{ #category : #testing }
+GtsV2SealedFrame >> hasEnvelopeFault [
+	^ envelopeFault
+]
+
+{ #category : #reporting }
+GtsV2SealedFrame >> refuseDepth [
+	"The inner record or the decoded inner payload holds an item deeper than the bound, which counts no failed opening (P8 7.2, DEPTH). The inner frame of a payload that steps 8 and 9 accepted stands unfolded (P8 6.7), so a terms frame reserves its ids (P3 2.1)."
+	self add: 20 reason: (GtsV2SealedFinding reasonCodeOf: 'nesting_depth') count: GtsV2CborWalker nestingLimit + 1.
+	payloadState := { #unchecked. 2 }.
+	opaqueReason := 7
+]
+
 { #category : #reporting }
 GtsV2SealedFrame >> typedFindings [
 	"The findings of the frame as the records of P7 1.1, in the order of P7: the findings of the opening, sorted by the bytes of their encoding; then the findings that step 10 gives as for a clear frame of the inner type, in the order of that judgement; then the index claims (code 18)."

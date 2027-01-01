@@ -3,9 +3,8 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import ca.blackcatinformatics.gts.WireBytes
-
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.v2.RegistryVersions
 
 /** Validate the grammar of a decoded GTS v2 index (P5 sections 4.1 and 4.3). */

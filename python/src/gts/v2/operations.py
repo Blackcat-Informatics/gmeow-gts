@@ -118,13 +118,14 @@ def _limits(cursor: _Decoder) -> tuple[int, ...]:
     return tuple(cursor.uint() for _ in range(5))
 
 
-def descriptor(payload: bytes | memoryview) -> Descriptor:
+def descriptor(payload: bytes | memoryview, size: int | None = None) -> Descriptor:
     """Read a closed operation descriptor without loading its assets or runtime.
 
+    `size` is the length of the whole payload where `payload` is its first bytes.
     Raise `UnknownContentCode` for a digest algorithm that registry version 3 lacks;
     the caller judges it by the version of the segment (P1 2.7).
     """
-    if len(payload) > 1 << 20:
+    if (len(payload) if size is None else size) > 1 << 20:
         raise ContentError("out_of_range", 0)
     cursor = _Decoder(payload, 0, ContentError)
     cursor.record(15)
@@ -169,8 +170,13 @@ def check_operation(
     payload: bytes | memoryview,
     *,
     newer: bool = False,
+    size: int | None = None,
 ) -> None:
-    """Check only the local P12-4 constraints on an admitted envelope."""
+    """Check only the local P12-4 constraints on an admitted envelope.
+
+    `size` is the length of the whole payload where `payload` is its first bytes.
+    """
+    size = len(payload) if size is None else size
     cursor = _Decoder(content, 0, ContentError)
     cursor.record(1 if kind == 24 else 6)
     offset = cursor.offset
@@ -180,12 +186,16 @@ def check_operation(
             raise UnknownContentCode(revision, offset)
         raise ContentError("out_of_range", offset)
     if kind == 24:
-        descriptor(payload)
+        descriptor(payload, size)
         return
     cursor.bytes(32)
-    _pin(cursor)
+    cursor.record(2)
+    cursor.record(2)
+    content_code(cursor, 1, 3)
+    cursor.bytes(32)
+    cursor.uint()
     cursor.uint(maximum=1)
     cursor.uint(maximum=4096)
     offset = cursor.offset
-    if cursor.uint(minimum=9, maximum=65872) != len(payload):
+    if cursor.uint(minimum=9, maximum=65872) != size:
         raise ContentError("inconsistent_counts", offset)

@@ -284,17 +284,20 @@ impl FoldStop {
         self.stopped
     }
 
+    /// The expected base of the next `terms` frame, over every frame that was observed.
+    pub(super) fn base(&self) -> u128 {
+        self.base
+    }
+
     /// Take in the next frame of the segment and give whether the fold stops at it or before it. A
     /// `terms` frame adds its run counts to the expected base whether or not it is folded.
     pub(super) fn observe(&mut self, frame: &WireFrame<'_>) -> bool {
         self.stopped = self.stopped
             || frame.stops_by_type()
             || (self.newer && later_content(frame, self.base));
-        if self.newer {
-            self.base += terms_record(frame)
-                .and_then(|content| reserved_ids(content, self.base, true))
-                .unwrap_or(0);
-        }
+        self.base += terms_record(frame)
+            .and_then(|content| reserved_ids(content, self.base, self.newer))
+            .unwrap_or(0);
         self.stopped
     }
 }
@@ -359,6 +362,29 @@ fn later_content(frame: &WireFrame<'_>, base: u128) -> bool {
         .is_some_and(|error| later_value(kind, content, payload, error))
 }
 
+/// Whether the payload of the index `frame`, in a segment declared at `registry` under the opener
+/// identifier `opener`, fails before its first item deeper than the nesting bound when the fold has
+/// stopped before it. A later code is then read past (P5 4.3). The wire read knows only the stop of a
+/// clear frame, and the content phase knows every other one.
+pub(super) fn fails_after_stop(
+    frame: &WireFrame<'_>,
+    registry: u64,
+    reader: u64,
+    opener: &Digest,
+) -> bool {
+    let mut prefix = IndexPrefix::new(registry, reader, *opener);
+    prefix.registry.stopped = true;
+    index_bytes(frame, registry.min(reader)).is_some_and(|index| {
+        matches!(
+            prefix.check(frame.position, &index, &Range::new(opener)),
+            Ok(Some(IndexCheck {
+                outcome: IndexOutcome::MalformedPayload(_),
+                ..
+            }))
+        )
+    })
+}
+
 pub(super) struct IndexPrefix {
     registry: Registry,
     /// Where the fold of the segment stops, over the frames as the wire phase reads them. No sealed
@@ -410,15 +436,11 @@ impl IndexPrefix {
     ) -> Result<Option<IndexCheck>, HeaderError> {
         let (count, head) = decode_claim(index.content)?;
         let readable = &index.payload[..index.refused_at.unwrap_or(index.payload.len())];
-        // The payload check is made whatever the fold (P5 4.3), so a stop does not make an unknown
-        // value of a refused payload a value.
-        let registry = Registry {
-            stopped: self.registry.stopped && index.refused_at.is_none(),
-            ..self.registry
-        };
+        // After a stop of the fold a later code is read past, in a payload that is cut off too, so a
+        // failure that stands before the too-deep item is still decided (P5 4.3).
         let claims = payload_claims(
             readable,
-            &registry,
+            &self.registry,
             &self.runs,
             index.structural,
             self.last_type,
@@ -577,7 +599,7 @@ mod tests {
     #[test]
     fn the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run() {
         let short = payload(21, 21, 31);
-        let failure = typed_failure(STRUCTURAL_INDEX, &short, None, short.len(), 3, 3)
+        let failure = typed_failure(STRUCTURAL_INDEX, &short, &[0x80], short.len(), 3, 3)
             .expect("a failure at the range root");
         assert_eq!(failure.reason, MalformedReason::WrongLength);
         assert_eq!(failure.offset, 15);
@@ -610,7 +632,7 @@ mod tests {
                 Err(reason),
                 "the index checker, segment {segment}, reader {reader}, code {code}"
             );
-            let judged = typed_failure(INDEX, &bytes, None, bytes.len(), segment, reader)
+            let judged = typed_failure(INDEX, &bytes, &[0x80], bytes.len(), segment, reader)
                 .expect("a typed failure");
             assert_eq!(judged.reason, reason, "the typed judge, code {code}");
             assert_eq!(judged.offset, 3, "the offset of the code {code}");

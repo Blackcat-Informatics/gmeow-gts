@@ -643,7 +643,14 @@ fn positioned_finding(finding: &SealedFinding, item: &WireItem) -> Result<Vec<u8
     writer.array(7)?;
     writer.uint(finding.code);
     writer.option_uint(finding.reason);
-    writer.absent();
+    if let Some((registry, value)) = finding.subject {
+        writer.present();
+        writer.array(2)?;
+        writer.uint(registry);
+        writer.uint(value);
+    } else {
+        writer.absent();
+    }
     writer.option_uint(Some(count(finding.position)?));
     if finding.item {
         writer.option_uint(Some(count(item.offset)?));
@@ -677,10 +684,6 @@ fn frame_findings(
         })
     {
         found.push((finding.step, positioned_finding(finding, item)?));
-    }
-    if let Some(SealedOutcome::NotOpened(NotOpened::UnknownCodec(codec))) = frame.sealed {
-        let finding = forward::subject(frame.position, 5, Some(1), 1, codec)?;
-        found.push((11, finding));
     }
     // An inner value that the reader does not know makes the outer frame critical of unknown type,
     // with the outer type as the subject (P8-33).
@@ -864,7 +867,11 @@ fn frame(
         .items
         .get(frame.position)
         .ok_or(ResultError::Unsupported("a frame without an item"))?;
+    // What the fold knows settles a payload that holds an item deeper than the bound.
+    let settled = context.settle_depth(segment, frame, place);
+    let frame = settled.as_ref().unwrap_or(frame);
     let mut records = forward::Records::default();
+    let before = context.integrity;
     let fold = match place.access {
         ReadAccess::Whole => whole_content(segment, frame, item, place, context, &mut records)?,
         ReadAccess::Forward => {
@@ -873,6 +880,10 @@ fn frame(
             fold
         }
     };
+    // A malformed transparent frame leaves the integrity of its segment alone (P7 1.3).
+    if frame.transparent && fold == FoldState::Opaque(OPAQUE_MALFORMED) {
+        context.integrity = before;
+    }
     let payload = payload_state(frame);
     let valid = segment
         .commits
@@ -1029,8 +1040,9 @@ struct Unfolded {
 }
 
 /// The integrity of a segment (P7 1.3): `damaged` when a frame carries `malformed_value`,
-/// `damaged_frame` or `seal_failed`, `intact` otherwise.
-fn integrity(segment: &WireSegment<'_>) -> u64 {
+/// `damaged_frame` or `seal_failed`, `intact` otherwise. `context` holds the frames that are refused
+/// for their depth in the end, which carry no finding of a damaged payload.
+fn integrity(segment: &WireSegment<'_>, context: &forward::Context) -> u64 {
     let damaged = segment
         .sealed_findings
         .iter()
@@ -1052,7 +1064,8 @@ fn integrity(segment: &WireSegment<'_>) -> u64 {
             !frame.transparent
                 && (frame.link.state == LinkState::Broken
                     || (frame.envelope.is_err() && frame.judgement.is_none())
-                    || matches!(frame.payload.state, PayloadState::Damaged(_)))
+                    || (matches!(frame.payload.state, PayloadState::Damaged(_))
+                        && !context.refused_for_depth(frame.position)))
         })
         || segment
             .closing_findings
@@ -1475,9 +1488,10 @@ fn segment(
     );
     let (mut unfolded, failures) =
         frame_results(&mut encoded, segment, frames, place, &mut context)?;
+    let judged = integrity(segment, &context).max(u64::from(context.integrity));
     file.totals = context.totals;
     let digest = held_digest(context.held, fold)?;
-    writer.uint(integrity(segment).max(u64::from(context.integrity)));
+    writer.uint(judged);
     segment_counts(writer, segment, frames, commits.committed_frames)?;
     let checked = canonical::Segment {
         input: file.input,

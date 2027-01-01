@@ -8,6 +8,12 @@ use crate::v2::MalformedReason;
 
 /// The finding code `malformed_value`.
 pub(super) const MALFORMED_VALUE: u64 = 7;
+/// The finding code `unknown_enumeration_value`.
+pub(super) const UNKNOWN_ENUMERATION_VALUE: u64 = 5;
+/// The reason `unknown_codec`.
+pub(super) const UNKNOWN_CODEC: u64 = 1;
+/// The tag of the subject that names a codec.
+pub(super) const CODEC_SUBJECT: u64 = 1;
 /// The finding code `damaged_frame`.
 pub(super) const DAMAGED_FRAME: u64 = 13;
 /// The finding code `index_claim_failed`.
@@ -97,6 +103,8 @@ pub struct SealedFinding {
     pub code: u64,
     /// The reason, if the code states one.
     pub reason: Option<u64>,
+    /// The registry and the code of the value that the finding is about, if the code states one.
+    pub subject: Option<(u64, u64)>,
     /// The count, if the code states one.
     pub count: Option<u64>,
     /// Whether the finding states the offset and the length of the item at `position`.
@@ -124,6 +132,7 @@ impl SealedFinding {
             position,
             code,
             reason: Some(reason),
+            subject: None,
             count: None,
             item: true,
             step: CONTENT_STEP,
@@ -137,6 +146,7 @@ impl SealedFinding {
             position,
             code,
             reason: None,
+            subject: None,
             count: None,
             item: false,
             step: CONTENT_STEP,
@@ -150,6 +160,7 @@ impl SealedFinding {
             position,
             code,
             reason: Some(reason),
+            subject: None,
             count: None,
             item: false,
             step: CONTENT_STEP,

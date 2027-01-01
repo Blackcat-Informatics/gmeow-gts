@@ -88,7 +88,12 @@ With registry 3 declared by both segment and reader, a whole read judges the env
 content record, revision, bank, coordinate and slot length of a `state_page` frame.
 It opens no slot. The read judges the descriptor in an `executable` frame, compares the claims
 of `summary` and `source_index` frames with the clear records before them, and judges a
-`certification` carrier and a snapshot locator by the generic checks of a reader.
+`certification` carrier and a snapshot locator by the generic checks of a reader. It does not
+verify the evidence of a certification.
+A reader of registry 3 applies the nesting bound of P1 section 6.3a in a segment of every registry
+version: a payload with an item at depth 1025 is refused as `exceeds_capacity` with `nesting_depth`,
+unless its content record or its typed grammar fails on earlier bytes. A reader of registry 1 or 2
+applies no bound.
 The working-state classes judge the P12 state operations that need no descriptor inspection,
 guest runtime, signed observation, forward read or range read.
 A reader of registry 3 reads the `string_index` frame of P5 section 4.6 and the

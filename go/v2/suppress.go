@@ -371,9 +371,6 @@ func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed m
 				if opened {
 					folded = append(folded, i)
 				}
-				if outcome.terms != nil {
-					graph.read(1, outcome.terms, nil, false)
-				}
 				stopped = stops || outcome.frame != nil && graph.stopsFold(outcome.frame)
 			}
 			stopped = stopped || s.unknownCriticalStop(frame, reader)

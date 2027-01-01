@@ -11,7 +11,7 @@ import java.math.BigInteger
  * of a `state_page` and of an `executable`. No check unlocks a slot, resolves a pin or runs a guest.
  */
 
-private const val OPERATION_LIMIT = 1L shl 20
+private const val OPERATION_LIMIT = 1uL shl 20
 private const val MEMBER_LIMIT = 1024uL
 private const val LABEL_BYTES = 255
 private const val ASSET_BYTES = 4096
@@ -100,8 +100,8 @@ private fun grants(decoder: Decoder) {
     }
 }
 
-private fun descriptor(payload: WireBytes, newer: Boolean) {
-    if (payload.size > OPERATION_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
+private fun descriptor(payload: WireBytes, newer: Boolean, length: ULong) {
+    if (length > OPERATION_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
     val decoder = Decoder(payload, 0, ::ContentError)
     decoder.record(15)
     label(decoder, ASSET_BYTES)
@@ -127,9 +127,10 @@ private fun descriptor(payload: WireBytes, newer: Boolean) {
  * Checks the local P12-4 constraints of a `state_page` or `executable` frame whose envelope was admitted: the revision first,
  * then for a page the release, definition pin, bank, coordinate and slot length against the decoded length, and for an
  * executable the descriptor record of P12-9. Throws [ContentError], or [UnknownContentCode] for a revision above the
- * supported range in a segment newer than the reader's registry (P2-62).
+ * supported range in a segment newer than the reader's registry (P2-62) and for a pin algorithm that this reader does not hold.
+ * [length] is that of the whole payload where [payload] is its first bytes.
  */
-internal fun checkOperationFrame(type: ULong, content: WireBytes, payload: WireBytes, newer: Boolean) {
+internal fun checkOperationFrame(type: ULong, content: WireBytes, payload: WireBytes, newer: Boolean, length: ULong = payload.size.toULong()) {
     val decoder = Decoder(content, 0, ::ContentError)
     decoder.record(if (type == EXECUTABLE_FRAME) 1 else 6)
     val revisionAt = decoder.offset
@@ -139,7 +140,7 @@ internal fun checkOperationFrame(type: ULong, content: WireBytes, payload: WireB
         throw ContentError(WireReason.OUT_OF_RANGE, revisionAt)
     }
     if (type == EXECUTABLE_FRAME) {
-        descriptor(payload, newer)
+        descriptor(payload, newer, length)
         return
     }
     decoder.bytes(DIGEST_WIDTH)
@@ -147,7 +148,7 @@ internal fun checkOperationFrame(type: ULong, content: WireBytes, payload: WireB
     decoder.uint(maximum = 1uL)
     decoder.uint(maximum = MAX_COORDINATE)
     val lengthAt = decoder.offset
-    if (decoder.uint(minimum = MIN_SLOT, maximum = MAX_SLOT) != payload.size.toULong()) throw ContentError(WireReason.INCONSISTENT_COUNTS, lengthAt)
+    if (decoder.uint(minimum = MIN_SLOT, maximum = MAX_SLOT) != length) throw ContentError(WireReason.INCONSISTENT_COUNTS, lengthAt)
 }
 
 private const val DIGEST_WIDTH = 32

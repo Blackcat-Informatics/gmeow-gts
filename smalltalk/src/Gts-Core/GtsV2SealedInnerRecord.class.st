@@ -38,8 +38,8 @@ GtsV2SealedInnerRecord class >> contentRolesOf: type [
 
 { #category : #constants }
 GtsV2SealedInnerRecord class >> frameTypeOf: innerType [
-	"The frame type of an inner type of the same label; nil for sealed_members and snapshot, which are no frame types."
-	^ #(1 2 3 4 5 6 7 12 13 nil nil) at: innerType
+	"The frame type of an inner type of the same label; nil for sealed_members, which is no frame type."
+	^ #(1 2 3 4 5 6 7 12 13 nil 19) at: innerType
 ]
 
 { #category : #parsing }
@@ -56,10 +56,9 @@ GtsV2SealedInnerRecord >> parse: plain registry: registry reader: reader refused
 			ifFalse: [ cursor readClosedItem ].
 		content := plain copyFrom: start to: cursor offset - 1.
 		decodedLength := cursor readHead: 0.
-		start := cursor readDigest.
-		digest := plain copyFrom: start to: start + 31.
+		digest := cursor readByteStringOfSize: 32.
 		self readStorageNewer: registry > reader reader: reader.
-		payload := self readOctets ]
+		payload := cursor readByteString ]
 		on: GtsV2FramingError
 		do: [ :error |
 			error messageText = 'nesting_depth' ifTrue: [ error pass ].
@@ -96,7 +95,7 @@ GtsV2SealedInnerRecord >> readContent [
 				cursor requireArray: 2.
 				(cursor readHead: 0) = 1
 					ifTrue: [ cursor readDigest ]
-					ifFalse: [ self readOctets ] ].
+					ifFalse: [ cursor readByteString ] ].
 			[ #media ] -> [ self readMediaOption ] } ]
 ]
 
@@ -125,15 +124,6 @@ GtsV2SealedInnerRecord >> readStorageNewer: newer reader: reader [
 	storageTag = 1 ifTrue: [ ^ self ].
 	codec := cursor readHead: 0.
 	(codec = 0 or: [ newer not and: [ codec ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ]
-]
-
-{ #category : #parsing }
-GtsV2SealedInnerRecord >> readOctets [
-	| length start |
-	length := cursor readHead: 2.
-	start := cursor offset.
-	cursor skip: length.
-	^ cursor bytes copyFrom: start to: start + length - 1
 ]
 
 { #category : #testing }

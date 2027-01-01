@@ -203,7 +203,7 @@ function frameWireFindings(
         out.push(
             frame.critical
                 ? found("unsupported_critical", {
-                      // The items step judges an envelope's frame type (P7 R4).
+                      // The items step judges an envelope's frame type (P7 R4, P1 3.3).
                       step: 4,
                       subject,
                       position: BigInt(frame.position),
@@ -230,13 +230,9 @@ function frameWireFindings(
             ),
         );
     }
-    // A refusal that a reference repeats has its finding at the target only (P1-40c).
-    const own = state.kind === "unchecked" && !state.ofTarget;
-    if (
-        state.kind === "unchecked" &&
-        own &&
-        PAYLOAD_SIZE.has(state.refusal.kind)
-    ) {
+    // A reference repeats the refusal of its target, which gives the finding (P1-40c).
+    const refused = state.kind === "unchecked" && !frame.payload.inherited;
+    if (refused && PAYLOAD_SIZE.has(state.refusal.kind)) {
         const refusal = state.refusal as { kind: Reason; count: bigint };
         out.push(
             found("exceeds_capacity", {
@@ -248,11 +244,7 @@ function frameWireFindings(
             }),
         );
     }
-    if (
-        state.kind === "unchecked" &&
-        own &&
-        state.refusal.kind === "unknown_codec"
-    ) {
+    if (refused && state.refusal.kind === "unknown_codec") {
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",

@@ -108,10 +108,10 @@ private fun readRange(decoder: Decoder, law: ULong): ValueRange {
 /**
  * Checks the decoded payload of a `summary` frame (P5 4.5): at most 65536 bytes, one or two entries in strictly increasing
  * kind order, and the field constraints of each entry. Throws [ContentError], or [UnknownContentCode] for a kind or law
- * of a later registry version.
+ * of a later registry version. [length] is that of the whole payload where [payload] is its first bytes.
  */
-internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, MembershipFilter?> {
-    if (payload.size > PAYLOAD_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
+internal fun checkSummaryPayload(payload: WireBytes, length: ULong = payload.size.toULong()): Pair<ValueRange?, MembershipFilter?> {
+    if (length > PAYLOAD_LIMIT.toULong()) throw ContentError(WireReason.OUT_OF_RANGE, 0)
     val decoder = Decoder(payload, 0, ::ContentError)
     val size = decoder.array()
     if (size != 1uL && size != 2uL) throw ContentError(WireReason.WRONG_LENGTH, 0)
@@ -119,9 +119,13 @@ internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, Membersh
     var membership: MembershipFilter? = null
     var previous = 0uL
     repeat(size.toInt()) {
-        decoder.record(3)
+        val entry = decoder.offset
+        val fields = decoder.array()
+        if (fields == 0uL) decoder.fail(WireReason.WRONG_LENGTH, entry)
+        // An entry is a variant: its kind is read before its length is judged (P1-9).
         val start = decoder.offset
         val kind = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
+        if (fields != 3uL) decoder.fail(WireReason.WRONG_LENGTH, entry)
         if (kind <= previous) decoder.fail(WireReason.UNORDERED_OR_REPEATED, start)
         previous = kind
         val law = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
@@ -159,6 +163,38 @@ private fun occurrences(row: Row): List<Int> =
         is EmptyGraphRow -> listOf(row.graph)
     }
 
+/** The ordinary frames of a segment and the part of them that its admitted summaries cover (P5-23a). */
+internal class SummaryIntervals {
+    /** The number of the ordinary frames so far. */
+    var ordinary = 0
+        private set
+
+    /** The ordinary position after the interval of the last admitted summary. */
+    var end = 0uL
+        private set
+
+    /** The first position and the count that the content record of a summary covers. Throws [ContentError]. */
+    fun check(content: WireBytes): Pair<ULong, ULong> {
+        val reader = Decoder(content, 0, ::ContentError)
+        reader.record(2)
+        val first = reader.uint()
+        val count = reader.uint(minimum = 1uL)
+        if (first > ordinary.toULong() || count > ordinary.toULong() - first) throw ContentError(WireReason.OUT_OF_RANGE, 0)
+        if (first < end) throw ContentError(WireReason.UNORDERED_OR_REPEATED, 0)
+        return first to count
+    }
+
+    /** Closes the interval of an admitted summary, which [check] gave. */
+    fun admit(interval: Pair<ULong, ULong>) {
+        end = interval.first + interval.second
+    }
+
+    /** Counts one ordinary frame. */
+    fun advance() {
+        ordinary += 1
+    }
+}
+
 /**
  * Retains the decoded rows of a segment until the interval of a summary is judged, with the definitions known when each
  * row frame arrived (P5-23c). An ordinary frame that could contribute terms or rows without being read blocks every
@@ -170,8 +206,7 @@ internal class SummaryStore(
     private val lostAt: Int,
 ) {
     val summaries = ArrayList<Summary>()
-    private var ordinary = 0
-    private var end = 0uL
+    private val intervals = SummaryIntervals()
     private var blocked = false
     private val rows = ArrayDeque<HeldRows>()
     private val pool = TermPool()
@@ -202,9 +237,9 @@ internal class SummaryStore(
             }
         }
         if (!blocked && frameType != null && frameType in FRAME_ROWS_FIRST..FRAME_ROWS_LAST) {
-            rows.addLast(HeldRows(ordinary, frameType, contribution as? DecodedRows, dictionary.nextId, hiddenBefore))
+            rows.addLast(HeldRows(intervals.ordinary, frameType, contribution as? DecodedRows, dictionary.nextId, hiddenBefore))
         }
-        ordinary += 1
+        intervals.advance()
     }
 
     /** Whether a term depends on a definition by value reference, tag 5 or 7 (P5 4.7). */
@@ -261,20 +296,20 @@ internal class SummaryStore(
     /** Whether the segment defines a term id of an opaque frame (P5-23c: a missing definition leaves the range unverified). */
     private fun reservedId(id: Int): Boolean = reserved.floorEntry(id.toLong())?.let { it.value > id } ?: false
 
+    /** The first position and the count that the content record of a summary covers (P5-23a). Throws [ContentError]. */
+    fun interval(content: WireBytes): Pair<ULong, ULong> = intervals.check(content)
+
     /**
      * Admits the interval of a summary after the grammar checks and compares its claims. Throws [ContentError] or
      * [UnknownContentCode] for a fault; the interval then stays open for a later summary (P5-23a).
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     fun admit(position: Int, identifier: ByteString, content: WireBytes, payload: WireBytes, hiddenBefore: ULong): Summary {
-        val reader = Decoder(content, 0, ::ContentError)
-        reader.record(2)
-        val first = reader.uint()
-        val count = reader.uint(minimum = 1uL)
-        if (first > ordinary.toULong() || count > ordinary.toULong() - first) throw ContentError(WireReason.OUT_OF_RANGE, 0)
-        if (first < end) throw ContentError(WireReason.UNORDERED_OR_REPEATED, 0)
+        val interval = interval(content)
+        val (first, count) = interval
         val (bounds, membership) = checkSummaryPayload(payload)
-        end = first + count
+        intervals.admit(interval)
+        val end = intervals.end
         val predicate =
             bounds?.let { dictionary.valueAt(it.predicate.clampTermId(), hiddenBefore) }?.let { pool.term(it) as? Iri }
         val selected = predicate?.let { pool.lookup(it) }
@@ -329,7 +364,7 @@ internal class SummaryStore(
         if (bounds != null && (low != bounds.low || high != bounds.high)) badRange = true
         val summary =
             Summary(
-                segment, position, ordinary, identifier, first, count, bounds, membership, predicate?.text,
+                segment, position, intervals.ordinary, identifier, first, count, bounds, membership, predicate?.text,
                 bounds?.let { verdict(unknownRange, badRange) }, membership?.let { verdict(unknownMembership, badMembership) },
             )
         summaries.add(summary)

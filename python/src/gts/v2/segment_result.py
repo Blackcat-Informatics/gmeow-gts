@@ -211,7 +211,7 @@ def _integrity(
     if "unchecked" in payloads or any(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
-        and finding.reason in _REFUSED_TOTALS | {"decoded_size"}
+        and finding.reason in _REFUSED_TOTALS
         and finding.position not in transparent
         for finding in read.findings
     ):

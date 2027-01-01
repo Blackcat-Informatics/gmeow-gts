@@ -183,154 +183,99 @@ func holdsInnerType(kind, reader uint64) bool {
 	return kind >= 1 && kind <= sealedMembersInner || kind == snapshotInner && reader >= 3
 }
 
-// innerShape is the record of inner_content that an inner type names, as element 4 of a
-// clear frame is judged: its fields and their types, and not their values. The content of a
-// type that the reader does not hold is any one item of the closed grammar (P8-32).
-func innerShape(kind, reader uint64) contentShape {
-	switch {
-	case !holdsInnerType(kind, reader):
-		return contentShape{anyLow: 1}
-	case kind == sealedMembersInner:
+// innerShape is the record of inner_content that a held inner type names, as element 4 of a
+// clear frame is judged: its fields and their types, and not their values.
+func innerShape(kind uint64) contentShape {
+	if kind == sealedMembersInner {
 		return contentShape{fields: []shapeField{shapeArray2, shapeUint, shapeUint}}
 	}
 	return contentShape{fields: shapeByType[innerTypes[kind]]}
 }
 
-// innerCursor reads the fields of an inner record in the order of their bytes. Its data end
-// at the record, or at the first item below the nesting limit, which no field may read.
-type innerCursor struct {
-	data   []byte
-	pos    int
-	reason Reason
-}
-
-func (c *innerCursor) refuse(reason Reason) {
-	if c.reason == "" {
-		c.reason = reason
-	}
-}
-
-func (c *innerCursor) check(ok bool, reason Reason) {
-	if !ok {
-		c.refuse(reason)
-	}
-}
-
-func (c *innerCursor) head(major byte) uint64 {
-	if c.reason != "" {
-		return 0
-	}
-	if c.pos == len(c.data) {
-		c.refuse(NestingDepth)
-		return 0
-	}
-	h, reason := typedHead(c.data[c.pos:], major)
-	if reason != "" {
-		c.refuse(reason)
-		return 0
-	}
-	c.pos += h.end
-	return h.value
-}
-
-func (c *innerCursor) bytes() []byte {
-	length := c.head(2)
-	if c.reason != "" {
-		return nil
-	}
-	start := c.pos
-	c.pos += int(length)
-	return c.data[start:c.pos]
-}
-
-// shaped reads the items that shape describes, of which the first starts at the cursor and
-// the last ends with the item that starts at from.
-func (c *innerCursor) shaped(shape contentShape, from int) []byte {
-	if c.reason != "" {
-		return nil
-	}
-	end, reason := itemEnd(c.data, from)
-	if reason != "" {
-		end = len(c.data)
-	}
-	body := c.data[c.pos:end]
-	shape.feed(body)
-	c.refuse(shape.reason)
-	if reason != "" {
-		c.refuse(NestingDepth)
-	}
-	c.refuse(shape.verdict())
-	c.pos = end
-	return body
-}
-
-// parseInner judges step 8 of P8 section 7.2: the inner record that starts the
-// padded plaintext of a sealed frame, by the first violation in the order of its bytes
-// (P8-32), the padding after it (P8-31), then the rules that relate fields of the record
-// alone (P8-33 and P8-66). The reason NestingDepth is the refusal of an item of the record
-// for its depth and no violation.
-func parseInner(plaintext []byte, depthLimit int, registry, reader uint64) (sealedInner, Reason) {
+// parseInner judges step 8 of P8 section 7.2: the inner record that starts the padded
+// plaintext of a sealed frame, by the first violation in the order of its bytes (P8-32), the
+// padding after it (P8-31), then the rules that relate fields of the record alone (P8-33 and
+// P8-66). An item deeper than the nesting limit ends the record: the failure is then short
+// unless the bytes before that item decide one.
+func (o Opener) parseInner(plaintext []byte, capacity ReadCapacity) (sealedInner, *contentFailure) {
 	var inner sealedInner
-	end, framing := itemEndWithin(plaintext, 0, depthLimit)
+	reader := capacity.RegistryVersion
+	newer := o.Registry > reader
+	end, framing := itemEndWithin(plaintext, 0, capacity.depthLimit())
 	if framing != "" && framing != NestingDepth {
-		return inner, WrongLength
+		// The plaintext holds no complete item.
+		return inner, &contentFailure{reason: WrongLength}
 	}
-	newer := registry > reader
-	c := innerCursor{data: plaintext[:end]}
-	c.check(c.head(4) == 6, WrongLength)
-	inner.innerType = c.head(0)
-	switch kind := inner.innerType; {
-	case kind == 0 || !holdsInnerType(kind, reader) && !newer:
-		c.refuse(UnregisteredValue)
-	case holdsInnerType(kind, reader) && !holdsInnerType(kind, registry):
-		c.refuse(ForbiddenCombination)
-	}
-	inner.content = c.shaped(innerShape(inner.innerType, reader), c.pos)
-	inner.decodedLength = c.head(0)
-	inner.payloadDigest = c.bytes()
-	c.check(len(inner.payloadDigest) == 32, WrongLength)
-	inner.readStorage(&c, newer, reader)
-	inner.payload = c.bytes()
-	if c.reason != "" {
-		return inner, c.reason
+	c := newPayloadCursor(plaintext[:end])
+	c.record(6)
+	inner.innerType = c.uintBetween(1, math.MaxUint64, UnregisteredValue)
+	held := holdsInnerType(inner.innerType, reader)
+	// The reader can hold a type that the version of the segment does not (P2-57).
+	c.check(!held || holdsInnerType(inner.innerType, o.Registry), ForbiddenCombination)
+	c.check(held || newer, UnregisteredValue)
+	inner.content = c.innerContent(inner.innerType, held)
+	inner.decodedLength = c.uint()
+	inner.payloadDigest = c.bytesOf(32)
+	inner.storageTag, inner.codec = c.sealedStorage(newer, reader)
+	inner.payload = c.body(2)
+	if failure := c.done(); failure != nil {
+		return inner, failure
 	}
 	padding := plaintext[end:]
 	compressed := inner.storageTag == 2
 	switch {
 	case uint64(len(padding)) != padme(uint64(end))-uint64(end) || bytes.Count(padding, []byte{0}) != len(padding):
-		return inner, "padding"
+		return inner, &contentFailure{reason: "padding"}
 	case inner.innerType == externalInner && inner.decodedLength != 0:
-		return inner, OutOfRange
-	case compressed && (inner.decodedLength == 0 || inner.innerType == snapshotInner && reader >= 3):
-		return inner, ForbiddenCombination
+		return inner, &contentFailure{reason: OutOfRange}
+	case compressed && (inner.decodedLength == 0 || inner.innerType == snapshotInner && held):
+		return inner, &contentFailure{reason: ForbiddenCombination}
 	}
-	return inner, ""
+	return inner, nil
 }
 
-// readStorage reads the storage form of the record: its tag, then the length that the tag
-// fixes, then its fields. The rest of a form that the reader does not hold in a newer segment
-// has the closed grammar alone (P8-32).
-func (inner *sealedInner) readStorage(c *innerCursor, newer bool, reader uint64) {
-	start := c.pos
-	length := c.head(4)
-	c.check(length != 0, WrongLength)
-	inner.storageTag = c.head(0)
-	switch tag := inner.storageTag; {
-	case tag == 0:
-		c.refuse(UnregisteredValue)
-	case tag == 1:
-		c.check(length == 1, WrongLength)
-	case tag == 2:
-		c.check(length == 2, WrongLength)
-		inner.codec = c.head(0)
-		c.check(inner.codec == 1 || inner.codec != 0 && newer, UnregisteredValue)
-	case tag == 3 && reader >= 3:
-		c.refuse(ForbiddenCombination)
-	case !newer:
-		c.refuse(UnregisteredValue)
-	default:
-		c.shaped(contentShape{anyLow: length - 1}, start)
+// innerContent reads the content record of an inner frame. Only its shape is judged
+// here, before the payload uses decoded-byte credit; its values are judged at step 10. The
+// content of a type that the reader does not hold is any one item of the closed grammar (P8-32).
+func (c *foldCursor) innerContent(kind uint64, held bool) []byte {
+	if !held || c.reason != "" {
+		return c.closedItem()
 	}
+	shape := innerShape(kind)
+	end, reason := itemEnd(c.data, c.pos)
+	if reason != "" {
+		end = len(c.data)
+	}
+	item := c.data[c.pos:end]
+	shape.feed(item)
+	if reason == "" {
+		c.reason = shape.verdict()
+	} else if c.reason = shape.reason; c.reason == "" {
+		c.reason, c.short = WrongLength, true
+	}
+	c.pos = end
+	return item
+}
+
+// sealedStorage reads the storage of an inner frame: its tag, then the length that the tag
+// fixes, then its fields (P8-32). A tag or a codec that only a segment above the reader's
+// version can hold has the closed grammar alone here and is judged at step 9.
+func (c *foldCursor) sealedStorage(newer bool, reader uint64) (tag, codec uint64) {
+	size := c.list()
+	c.check(size != 0, WrongLength)
+	tag = c.uint()
+	c.check(tag != 3 || reader < 3, ForbiddenCombination)
+	c.check(tag >= 1 && (tag <= 2 || newer), UnregisteredValue)
+	c.check(tag > 2 || size == tag, WrongLength)
+	if tag == 2 {
+		codec = c.uint()
+		c.check(codec == 1 || codec > 1 && newer, UnregisteredValue)
+		return tag, codec
+	}
+	for field := uint64(1); field < size && c.reason == ""; field++ {
+		c.closedItem()
+	}
+	return tag, codec
 }
 
 // innerPayload checks P8 step 9 against the same decoded-byte capacity as
@@ -491,28 +436,27 @@ func openCommitted(key [32]byte, ciphertext, sv, associated []byte, work *wireSi
 // openInner checks the authenticated record and its payload, steps 8 and 9 of P8 section 7.2,
 // and then judges the inner frame that they give. ordinal is that of the sealed frame.
 func (o Opener) openInner(plaintext []byte, ordinal uint64, payloads *payloadBudget) sealedFrameOutcome {
-	reader := payloads.capacity.RegistryVersion
-	inner, reason := parseInner(plaintext, payloads.capacity.depthLimit(), o.Registry, reader)
-	switch reason {
-	case "":
-	case NestingDepth:
-		return deepInner()
-	default:
-		return malformedInner(reasonCode(reason))
+	inner, failure := o.parseInner(plaintext, payloads.capacity)
+	if failure != nil {
+		if failure.short {
+			return depthRefusedSealed()
+		}
+		return malformedInner(reasonCode(failure.reason))
 	}
 	payload := inner.innerPayload(payloads)
 	if payload.State != Verified {
 		return inner.refusedPayload(payload)
 	}
-	out := o.judgeInner(inner, payload, ordinal, payloads.capacity)
+	out := judgeInner(inner, payload, ordinal, payloads.capacity)
 	out.innerType = inner.innerType
 	return out
 }
 
-// judgeInner applies step 10 of P8 section 7.2 to an inner frame whose payload is verified.
-func (o Opener) judgeInner(inner sealedInner, payload Payload, ordinal uint64, capacity ReadCapacity) sealedFrameOutcome {
-	reader := capacity.RegistryVersion
-	if !holdsInnerType(inner.innerType, reader) {
+// judgeInner applies step 10 of P8 section 7.2 to an inner frame whose payload is verified. The
+// content phase judges the frame that it gives and settles the refusal of its payload for depth.
+func judgeInner(inner sealedInner, payload Payload, ordinal uint64, capacity ReadCapacity) sealedFrameOutcome {
+	if !holdsInnerType(inner.innerType, capacity.RegistryVersion) {
+		// The finding names the type of the outer envelope (P8-33).
 		return sealedFrameOutcome{reason: OpaqueUnsupportedCritical, finding: Finding{
 			Code: FindingUnsupportedCritical, Subject: &Subject{Kind: SubjectFrameType, Value: sealedType},
 		}}
@@ -521,30 +465,11 @@ func (o Opener) judgeInner(inner sealedInner, payload Payload, ordinal uint64, c
 		return openedMember(inner.content, payload.Decoded, ordinal)
 	}
 	kind := innerTypes[inner.innerType]
-	if cborPayload(kind) || kind == snapshotType {
-		if at, deep := firstDeepOffset(payload.Decoded, nestingLimit); deep && capacity.depthLimit() != 0 {
-			// The fold meets a violation before the deep item, and a terms frame that has one
-			// still reserves its ids (P3 section 2.1).
-			if firstTypedFailure(kind, inner.content, payload.Decoded, at, o.Registry, reader) == nil {
-				out := deepInner()
-				if kind == 1 {
-					out.terms = inner.content
-				}
-				return out
-			}
-		}
+	frame := &Frame{typeKnown: true, flagsKnown: true, Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= capacity.StoredBytesPerFrame}
+	if cborPayload(kind) {
+		frame.Payload = frame.admitDepth(payload.Decoded, capacity.depthLimit())
 	}
-	return sealedFrameOutcome{frame: &Frame{typeKnown: true, flagsKnown: true, Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= capacity.StoredBytesPerFrame}}
-}
-
-// deepInner is the refusal of an item of the inner record or of its decoded payload for its
-// depth (P8 section 7.2, DEPTH).
-func deepInner() sealedFrameOutcome {
-	return sealedFrameOutcome{
-		reason:  OpaqueExceedsCapacity,
-		finding: Finding{Code: FindingExceedsCapacity, Reason: reasonCode(NestingDepth), Count: uintPointer(nestingLimit + 1)},
-		payload: &Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1},
-	}
+	return sealedFrameOutcome{frame: frame}
 }
 
 // refusedPayload is the outcome of an inner payload that step 9 of P8 section 7.2 refuses:
@@ -570,7 +495,7 @@ func (s Segment) suppressOutcome(out sealedFrameOutcome, reader uint64) (bool, b
 	if out.reason == OpaqueUnsupportedCritical {
 		return false, true
 	}
-	if out.frame == nil || out.frame.Type != suppressType {
+	if out.frame == nil || out.frame.Type != suppressType || out.frame.Payload.State != Verified {
 		return false, false
 	}
 	outcome := s.judgeSuppress(out.frame.Content, out.frame.Payload.Decoded, reader)

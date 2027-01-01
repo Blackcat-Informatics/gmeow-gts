@@ -190,5 +190,6 @@ GtsV2PayloadBudget >> sealedFreshCopy [
 		itemLimit: itemLimit;
 		rebuiltLimit: rebuiltLimit;
 		formedLimit: formedLimit;
+		registryVersion: registryVersion;
 		yourself
 ]

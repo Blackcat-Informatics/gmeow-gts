@@ -24,10 +24,10 @@ use crate::v2::{
     },
     certification,
     frame::{
-        is_closing_index, last_frame_type, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX,
-        SUMMARY,
+        is_closing_index, last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE,
+        STRING_INDEX, SUMMARY,
     },
-    index::terms_record,
+    index::{fails_after_stop, terms_record, IndexOutcome},
     rdf::{decode_terms, reserved_ids, terms_content, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{FlagFields, LinkState, PayloadDamage, PayloadRefusal, PayloadState},
@@ -36,7 +36,7 @@ use crate::v2::{
     source_index::SourceIndexClaim,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary, Entry, Leaf, Node},
     summary::SummaryClaims,
-    typed_judge::later_value,
+    typed_judge::{id_base_differs, later_value},
     HeaderError,
 };
 
@@ -53,8 +53,64 @@ const CONFLICTING_DECLARATION: u64 = 45;
 /// The code of the finding `seal_scope_violated` (P8 3.4).
 const SEAL_SCOPE_VIOLATED: u64 = 53;
 
+/// The frame that a `stored_reference` names, when it stands before `frame` (P1 3.1a).
+fn reference_target<'s, 'a>(
+    segment: &'s WireSegment<'a>,
+    frame: &WireFrame<'a>,
+) -> Option<&'s WireFrame<'a>> {
+    let Storage::Reference { target } = frame.envelope.as_ref().ok()?.storage else {
+        return None;
+    };
+    let at = *segment.ordinary.get(usize::try_from(target).ok()?)?;
+    segment
+        .frames
+        .get(at)
+        .filter(|target| target.position < frame.position)
+}
+
+/// The finding code of the link of `frame`: `healed_link` whatever the frame holds, and
+/// `chain_break` for a broken link only without a `malformed_value` beside it (P1 5.2 step 4,
+/// P1-62). A frame with a broken link can carry that of its envelope or the `codec_constraint` of
+/// its payload check.
+fn link_finding(frame: &WireFrame<'_>) -> Option<u64> {
+    let malformed = frame.envelope.is_err()
+        || matches!(
+            frame.payload.state,
+            PayloadState::Damaged(PayloadDamage::CodecConstraint)
+        );
+    match frame.link.state {
+        LinkState::Linked => None,
+        LinkState::Healed => Some(HEALED_LINK),
+        LinkState::Broken => (!malformed).then_some(CHAIN_BREAK),
+    }
+}
+
+/// Whether the payload of the index `frame` fails before its first item deeper than the nesting
+/// bound. The check of the wire read records such a failure, and of the stops of the fold it knows
+/// those of a clear frame. An inner value stops the fold only once its sealed frame is opened
+/// (P8-33), so in a segment that holds such a frame (`place.sealed`) the payload of an index after the
+/// stop is read again. The index itself is refused there whatever it claims (P8-28).
+fn index_fails(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    place: Place<'_>,
+    stopped: bool,
+) -> bool {
+    let recorded = segment.indexes.iter().any(|check| {
+        check.position == frame.position
+            && matches!(check.outcome, IndexOutcome::MalformedPayload(_))
+    });
+    recorded
+        || stopped
+            && place.sealed
+            && matches!(segment.opener.state(), (registry, Some(opener))
+                if fails_after_stop(frame, registry, place.registry, &opener))
+}
+
 #[derive(Default)]
 pub(super) struct Context {
+    /// The positions of the frames whose payload is refused for its depth in the end.
+    depth_refused: BTreeSet<usize>,
     pub(super) stopped: bool,
     pub(super) integrity: u8,
     dictionary: Dictionary,
@@ -408,6 +464,108 @@ impl Context {
             || (id < hidden_before && self.exempt_below.is_none_or(|commit| position > commit))
     }
 
+    /// The view of a frame whose decoded payload holds an item deeper than the nesting bound, or
+    /// `None` when the frame is judged as read. The payload check has judged the typed failures
+    /// that the frame alone decides. This settles its result with what only the fold of the
+    /// segment knows: the running count of terms, the last summary interval and the end of the
+    /// fold (P1 6.3a, "Shallow findings"). A value of a newer registry version is no failure
+    /// (P1 2.7), so the refusal stands over it.
+    pub(super) fn settle_depth<'a>(
+        &mut self,
+        segment: &WireSegment<'a>,
+        frame: &WireFrame<'a>,
+        place: Place<'_>,
+    ) -> Option<WireFrame<'a>> {
+        let reader = place.registry;
+        let target = reference_target(segment, frame);
+        let mut view = None;
+        // P1-40c: a reference that finds its target has the refusal that the target has in the end.
+        if let Some(target) = target {
+            if self.depth_refused.contains(&target.position) {
+                let mut inherited = frame.clone();
+                if !inherited.payload.inherit_depth() {
+                    return None;
+                }
+                self.refuse_depth(&inherited);
+                return Some(inherited);
+            }
+            if let (PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)), Ok(envelope)) =
+                (&frame.payload.state, &frame.envelope)
+            {
+                let registry = segment.opener.state().0;
+                let resolved = frame
+                    .payload
+                    .resolved(envelope, &target.payload, registry, reader);
+                if let Some(payload) = resolved {
+                    let mut own = frame.clone();
+                    own.payload = payload;
+                    if own.link.state == LinkState::Broken
+                        && own.payload.holds_too_deep(own.frame_type, reader)
+                    {
+                        own.payload.refuse_depth();
+                    }
+                    view = Some(own);
+                }
+            }
+        }
+        let judged = view.as_ref().unwrap_or(frame);
+        let refused = match &judged.payload.state {
+            // The wire read refuses a frame whose content no rule of a part judges.
+            PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)) => true,
+            PayloadState::Deep { .. } => {
+                !index_fails(segment, judged, place, self.stopped)
+                    && (self.stopped || !self.content_fails(judged))
+            }
+            // After the fold of the segment stopped, no rule of a part judges a frame, except those
+            // of an index.
+            PayloadState::Verified(_) => {
+                self.stopped
+                    && !matches!(judged.frame_type, Some(INDEX | STRUCTURAL_INDEX))
+                    && judged.payload.holds_too_deep(judged.frame_type, reader)
+            }
+            _ => false,
+        };
+        if refused {
+            let mut stands = view.unwrap_or_else(|| frame.clone());
+            stands.payload.refuse_depth();
+            self.refuse_depth(&stands);
+            return Some(stands);
+        }
+        if let PayloadState::Deep { payload, .. } = &judged.payload.state {
+            let payload = payload.clone();
+            let mut verified = view.unwrap_or_else(|| frame.clone());
+            verified.payload.state = PayloadState::Verified(payload);
+            return Some(verified);
+        }
+        view
+    }
+
+    /// Whether the payload of the frame at `position` is refused for its depth in the end.
+    pub(super) fn refused_for_depth(&self, position: usize) -> bool {
+        self.depth_refused.contains(&position)
+    }
+
+    /// Record that the payload of `frame` is refused for its depth.
+    fn refuse_depth(&mut self, frame: &WireFrame<'_>) {
+        self.depth_refused.insert(frame.position);
+        if !frame.transparent {
+            self.integrity = self.integrity.max(2);
+        }
+    }
+
+    /// Whether the content record of a deep frame fails a rule that only the fold can judge: the
+    /// id base of a `terms` frame and the interval of a `summary`.
+    fn content_fails(&self, frame: &WireFrame<'_>) -> bool {
+        let Ok(envelope) = &frame.envelope else {
+            return false;
+        };
+        match frame.frame_type {
+            Some(1) => id_base_differs(envelope.content, u128::from(self.dictionary.next())),
+            Some(SUMMARY) => self.summary_interval(envelope.content).is_err(),
+            _ => false,
+        }
+    }
+
     /// A broken link hides the terms that precede the frame from the rows that follow it.
     pub(super) fn break_chain(&mut self, frame: &WireFrame<'_>) {
         if frame.link.state == LinkState::Broken && !frame.transparent {
@@ -454,12 +612,8 @@ impl Context {
             let reason = Some(malformed_code(error.reason));
             records.item(frame, item, 4, MALFORMED_VALUE, reason, None)?;
         }
-        // A malformed envelope whose link is broken has no `chain_break` beside its one
-        // `malformed_value` (P1 5.2); a healed link is reported for every frame.
-        match (frame.link.state, malformed) {
-            (LinkState::Healed, _) => records.item(frame, item, 5, HEALED_LINK, None, None)?,
-            (LinkState::Broken, None) => records.item(frame, item, 5, CHAIN_BREAK, None, None)?,
-            _ => {}
+        if let Some(code) = link_finding(frame) {
+            records.item(frame, item, 5, code, None, None)?;
         }
         let payload = records.payload(frame, item)?;
         let forbidden = place.sealed && is_closing_index(frame.frame_type, place.registry);
@@ -565,7 +719,8 @@ impl Context {
     }
 
     /// The first failure of a frame whose decoded payload has the typed failure `error`: one of the
-    /// content record of a `terms` frame stands before it (P3 1.4).
+    /// content record of a `terms` frame (P3 1.4) or of the interval of a `summary` (P5-23a), which
+    /// only the fold can judge, stands before it.
     fn first_failure(&self, frame: &WireFrame<'_>, error: HeaderError) -> HeaderError {
         match (frame.frame_type, &frame.envelope) {
             (Some(1), Ok(envelope)) => {
@@ -573,6 +728,10 @@ impl Context {
                     .err()
                     .unwrap_or(error)
             }
+            (Some(SUMMARY), Ok(envelope)) => self
+                .summary_interval(envelope.content)
+                .err()
+                .unwrap_or(error),
             _ => error,
         }
     }

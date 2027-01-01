@@ -281,7 +281,8 @@ internal fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULo
                 continue
             }
             try {
-                val refused = frames.any { it.position == 1 && payloadRefused(it) }
+                // The refusal of a root for its depth is not settled here; one that its grammar overrules refuses nothing.
+                val refused = frames.any { it.position == 1 && payloadRefused(it) && it.payload.refused?.let { deep -> snapshotFails(deep.view) } != true }
                 if (!publicationHolds(data, items, locatorDistance(data, item as Item), refused)) {
                     results.add(ClosingFinding(position, ClosingReason.SNAPSHOT_LOCATOR))
                 }

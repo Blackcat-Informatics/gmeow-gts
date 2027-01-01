@@ -115,14 +115,19 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	validCommit := false.
 	position := position + 1.
 	identifier := event effectiveIdentifier.
+	"A row or pack frame after the fold of its segment has stopped is not judged (P7 R11)."
 	(event frameType isNotNil and: [ event frameType between: 1 and: 5 ]) ifTrue: [
-		graphs observe: event position: range leafCount - 1 rowsDo: rows report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ].
-		(foldStopped and: [ event frameType > 1 ]) ifTrue: [ graphs observeStoppedFold ] ].
+		(foldStopped and: [ event frameType > 1 ])
+			ifTrue: [ graphs observeStoppedFold ]
+			ifFalse: [
+				graphs observe: event position: range leafCount - 1 reader: reader rowsDo: rows report: [ :code :reason |
+					aBlock value: code value: reason value: position value: nil ] ] ].
 	(identifier isNotNil and: [ event frameType = 13 ]) ifTrue: [
-		packs observe: event position: range leafCount - 1 report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ].
-		foldStopped ifTrue: [ packs observeStoppedFold ] ].
+		foldStopped
+			ifTrue: [ packs observeStoppedFold ]
+			ifFalse: [
+				packs observe: event position: range leafCount - 1 report: [ :code :reason |
+					aBlock value: code value: reason value: position value: nil ] ] ].
 	event isIndex
 		ifTrue: [
 			hasIndex := true.

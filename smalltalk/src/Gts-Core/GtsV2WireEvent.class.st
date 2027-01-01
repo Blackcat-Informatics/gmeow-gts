@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'openedSealed', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedType', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier', 'itemOffset' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'openedSealed', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedType', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier', 'itemOffset', 'hasTypedProblem', 'afterStop' ],
 	#category : #'Gts-Core'
 }
 
@@ -270,7 +270,7 @@ GtsV2WireEvent >> checkPayloadWith: budget retainDecoded: retain references: tab
 		nestingTyped: ((budget boundsNesting and: [ self hasTypedPayload ])
 			ifTrue: [ [ :bytes :position | self typedFailureIn: bytes before: position reader: budget registryVersion ] ])
 		references: (table ifNotNil: [ [ :position | table targetAt: position type: frame frameType ] ]).
-	payload typedFailure ifNotNil: [ :reason | problem ifNil: [ problem := reason ] ].
+	payload typedFailure ifNotNil: [ :reason | self typedFailure: reason ].
 	payload reason = 'codec_constraint' ifTrue: [
 		problem
 			ifNil: [ problem := payload reason ]
@@ -288,29 +288,45 @@ GtsV2WireEvent >> segmentRegistry: version [
 	segmentRegistry := version
 ]
 
+{ #category : #'nesting bound' }
+GtsV2WireEvent >> afterStop: aBoolean [
+	"Whether the fold of the segment had stopped before this frame."
+	afterStop := aBoolean
+]
+
 { #category : #validation }
 GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader [
-	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
-	one-based position decide, or nil when the grammar reaches that position first, stops at a code of a
-	later registry version or the frame type has no payload grammar here. The content record comes before every
-	byte of the payload, so a failure of its shape is such a failure; another failure of the envelope is none
-	(P1 6.3a, SHALLOW FINDINGS)."
+	"The first typed failure as the wire read judges it alone: the id base of a terms frame is its own, and no rule that needs an earlier item is judged."
+	^ self typedFailureIn: bytes before: position reader: reader base: nil
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader base: base [
+	"The reason of the first failure of the values of the content record, or of the typed grammar of the frame type
+	that the bytes before the one-based position decide (P1 6.3a, SHALLOW FINDINGS); #closed for a payload that
+	stands verified and has its finding from another part; or nil when no failure comes first. A fault of the
+	envelope, the shape of the content record included, leaves the payload unjudged (P1 3.1). The grammars of keys
+	and source_index name every item, none as deep as the bound, and another part judges them. A value of a later
+	registry version is no failure. The base is the count of the terms before the frame, or nil when it is not known."
 	| outcome |
-	self hasTypedPayload ifFalse: [ ^ nil ].
-	outcome := self class
-		outcomeOf: [
-			frame checkContent: frame content.
-			self typedFailureOf: bytes before: position reader: reader ]
-		before: position.
+	(problem isNil and: [ self hasTypedPayload ]) ifFalse: [ ^ nil ].
+	(#(17 26) includes: self frameType) ifTrue: [ ^ #closed ].
+	outcome := self typedOutcomeIn: bytes before: position reader: reader base: base.
 	^ outcome == #unknown ifFalse: [ outcome ]
 ]
 
 { #category : #validation }
 GtsV2WireEvent >> typedOutcomeIn: bytes before: position reader: reader [
+	"As typedOutcomeIn:before:reader:base: for a terms frame that states its own id base."
+	^ self typedOutcomeIn: bytes before: position reader: reader base: nil
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedOutcomeIn: bytes before: position reader: reader base: base [
 	"The reason of the first failure of the typed grammar of the frame type over the bytes before the
 	one-based position, over all of them for nil; #unknown at a code that only a later registry version than
 	the reader's can register (P2-62); nil when the grammar holds."
-	^ self class outcomeOf: [ self typedFailureOf: bytes before: position reader: reader ] before: position
+	^ self class outcomeOf: [ self judge: bytes before: position reader: reader base: base ] before: position
 ]
 
 { #category : #validation }
@@ -324,25 +340,40 @@ GtsV2WireEvent class >> outcomeOf: aBlock before: position [
 ]
 
 { #category : #private }
-GtsV2WireEvent >> typedFailureOf: bytes before: position reader: reader [
-	| type |
+GtsV2WireEvent >> judge: bytes before: position reader: reader base: base [
+	| type registry |
 	type := self frameType.
-	type = 6 ifTrue: [
-		^ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ].
-	type = 7 ifTrue: [
-		^ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ].
-	type = 13 ifTrue: [
-		^ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: self segmentRegistry reader: reader ].
+	registry := self segmentRegistry.
+	type = 6 ifTrue: [ ^ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: registry reader: reader ].
+	type = 7 ifTrue: [ ^ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: registry reader: reader ].
+	type = 13 ifTrue: [ ^ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: registry reader: reader ].
 	(type between: 2 and: 5) ifTrue: [
-		GtsV2RdfRows decodeType: type content: frame content bytes: bytes refusedAt: position registry: self segmentRegistry reader: reader.
+		GtsV2RdfRows decodeType: type content: frame content bytes: bytes refusedAt: position registry: registry reader: reader.
 		^ nil ].
-	^ GtsV2PayloadGrammar
-		firstFailureOfType: type
-		content: frame content
-		bytes: bytes
-		refusedAt: position
-		registry: self segmentRegistry
-		reader: reader
+	(#(20 22 24) includes: type) ifTrue: [
+		GtsV2MetadataGrammar check: type content: frame content bytes: bytes refusedAt: position registry: registry reader: reader.
+		^ nil ].
+	(afterStop == true and: [ #(15 21) includes: type ]) ifTrue: [
+		^ GtsV2PayloadGrammar firstFailureOfIndexAfterStop: type = 21 bytes: bytes refusedAt: position
+			registry: registry reader: reader ].
+	^ GtsV2PayloadGrammar firstFailureOfType: type content: frame content bytes: bytes refusedAt: position
+		registry: registry reader: reader base: base
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> undoTypedFailure [
+	"The content phase settles the payload anew, with the final link, the running term count and the state of the fold (P1 6.3a)."
+	hasTypedProblem == true ifFalse: [ ^ self ].
+	hasTypedProblem := false.
+	problem := nil
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedFailure: reason [
+	"The failure of the typed grammar that stands before a refusal for depth is the problem of the frame."
+	problem ifNotNil: [ ^ self ].
+	problem := reason.
+	hasTypedProblem := true
 ]
 
 { #category : #testing }
@@ -420,6 +451,12 @@ GtsV2WireEvent >> isOpenedSealed [
 	^ openedSealed == true
 ]
 
+{ #category : #copying }
+GtsV2WireEvent >> holdDeepPayload [
+	"The decoded payload holds an item deeper than the nesting bound, and the content phase settles its outcome."
+	payload deepBytes: payload decoded
+]
+
 { #category : #private }
 GtsV2WireEvent >> sealedAdopt: envelope decoded: bytes identifier: identifier [
 	openedSealed := true.
@@ -447,6 +484,6 @@ GtsV2WireEvent >> isIndex [
 
 { #category : #testing }
 GtsV2WireEvent >> hasTypedPayload [
-	"Whether the nesting bound of P1 6.3a can decide the payload. The grammars of certification, summary, executable and source_index are shallower than the bound, so a deep payload fails them before it."
-	^ self isIndex or: [ (frame notNil and: [ frame isStringIndex or: [ frame isSnapshot ] ]) or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ] ]
+	"Whether the decoded payload of the frame type is a CBOR root (P1 6.3a), whatever the registry version of the segment."
+	^ #(1 2 3 4 5 6 7 10 11 13 15 17 19 20 21 22 24 25 26) includes: self frameType
 ]
