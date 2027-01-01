@@ -16,7 +16,7 @@ Use the Linux x86-64 publisher built from isotrip commit
 identifies its executable, WebAssembly module and notices.
 
 Set `WEB` to the [Isotrip web reader](https://github.com/Blackcat-Informatics/isotrip/tree/main/blood/web)
-directory at Git tree `aeac5284aecfb9f55dfa1b80c73d5f94b9712702`.
+directory at Git tree `cc99f360e48106ed7f5b14def588edae2b1fb86a`.
 The [reader inventory](reader.sha256) pins the entry template, styles and
 modules independently of the native publisher. The build combines the
 [reader settings](reader.json) with the data, index and observation roots.
