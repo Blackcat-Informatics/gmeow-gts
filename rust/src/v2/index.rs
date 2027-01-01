@@ -246,6 +246,29 @@ pub(super) fn index_bytes<'a, 'b>(
     })
 }
 
+/// Whether the payload of the index `frame`, in a segment declared at `registry` under the opener
+/// identifier `opener`, fails before its first item deeper than the nesting bound when the fold has
+/// stopped before it. A later code is then read past (P5 4.3). The wire read knows only the stop of a
+/// clear frame, and the content phase knows every other one.
+pub(super) fn fails_after_stop(
+    frame: &WireFrame<'_>,
+    registry: u64,
+    reader: u64,
+    opener: &Digest,
+) -> bool {
+    let mut prefix = IndexPrefix::new(registry, reader, *opener);
+    prefix.registry.stopped = true;
+    index_bytes(frame, registry.min(reader)).is_some_and(|index| {
+        matches!(
+            prefix.check(frame.position, &index, &Range::new(opener)),
+            Ok(Some(IndexCheck {
+                outcome: IndexOutcome::MalformedPayload(_),
+                ..
+            }))
+        )
+    })
+}
+
 pub(super) struct IndexPrefix {
     registry: Registry,
     /// The last frame type that the reader holds for the segment, in a type run or a range.
@@ -454,7 +477,7 @@ mod tests {
     #[test]
     fn the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run() {
         let short = payload(21, 21, 31);
-        let failure = typed_failure(STRUCTURAL_INDEX, &short, None, short.len(), 3, 3)
+        let failure = typed_failure(STRUCTURAL_INDEX, &short, &[0x80], short.len(), 3, 3)
             .expect("a failure at the range root");
         assert_eq!(failure.reason, MalformedReason::WrongLength);
         assert_eq!(failure.offset, 15);
@@ -487,7 +510,7 @@ mod tests {
                 Err(reason),
                 "the index checker, segment {segment}, reader {reader}, code {code}"
             );
-            let judged = typed_failure(INDEX, &bytes, None, bytes.len(), segment, reader)
+            let judged = typed_failure(INDEX, &bytes, &[0x80], bytes.len(), segment, reader)
                 .expect("a typed failure");
             assert_eq!(judged.reason, reason, "the typed judge, code {code}");
             assert_eq!(judged.offset, 3, "the offset of the code {code}");

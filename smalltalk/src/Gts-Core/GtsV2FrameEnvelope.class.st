@@ -102,6 +102,10 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	transparent := self observe: [ fields next flag ].
 	((known or: [ self isRegistry3Metadata ]) and: [ transparent ~= (parity or: [ self isStatePage ]) ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
+	"P8-6: a keys frame is noncritical, a sealed frame is critical, and neither is transparent."
+	(reader >= 2 and: [ (frameType = 17 or: [ frameType = 18 ]) and: [ critical notNil and: [ transparent notNil and: [
+		transparent or: [ critical ~= (frameType = 18) ] ] ] ] ])
+		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	content := fields next.
 	contentWellTyped := self observe: [ self checkContent: content reader: reader. true ].
 	self isStringIndex ifTrue: [ contentWellTyped := self observe: [ self checkStringIndexContent: content. true ] ].
@@ -148,7 +152,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 		self checkSignatures: signatures newer: futureSignatures.
 		signatures ].
 	"A list on a parity frame is parity damage; the list itself is still judged, and a parity frame whose transparent field is not true carries signature results (P6-3)."
-	((parity or: [ self isStatePage ]) and: [ signatureRecords isNotNil and: [ signatureRecords list hasNext ] ])
+	((parity or: [ self isStatePage or: [ self isCertification ] ]) and: [ signatureRecords isNotNil and: [ signatureRecords list hasNext ] ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
@@ -156,6 +160,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	payload := (GtsV2FramePayload length: length digest: digest storage: storage stored: stored
 		bodyStart: bodyStart contentSize: content size signaturesSize: signatures size)
 		referenceFault: referenceFault = true;
+		judgesStoredBytes: (heldRegistry >= 2 and: [ frameType = 18 ]);
 		yourself
 ]
 
@@ -196,7 +201,7 @@ GtsV2FrameEnvelope >> checkStringIndexContent: item [
 	| fields algorithm name |
 	fields := item fields: 6.
 	fields next uint.
-	fields next optionUpTo: item end do: [ :member | member uint ].
+	self checkOption: fields next do: [ :member | member uint ].
 	name := fields next fields: 2.
 	algorithm := name next uint.
 	name next byteBodyOfSize: (algorithm = 1 ifTrue: [ 32 ] ifFalse: [ nil ]).
@@ -247,6 +252,12 @@ GtsV2FrameEnvelope >> checkRuns: field [
 
 { #category : #validation }
 GtsV2FrameEnvelope >> checkMediaOption: field [
+	self checkOption: field do: [ :text | text typedHead: 3 ]
+]
+
+{ #category : #validation }
+GtsV2FrameEnvelope >> checkOption: field do: aBlock [
+	"The shape of an option. Its tag is a value of the content record, judged by the part that owns the field."
 	| head fields tag |
 	head := field typedHead: 4.
 	head argument = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
@@ -254,7 +265,7 @@ GtsV2FrameEnvelope >> checkMediaOption: field [
 	tag := fields next uint.
 	(tag between: 1 and: 2) ifTrue: [
 		tag = head argument ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-		tag = 2 ifTrue: [ fields next typedHead: 3 ] ].
+		tag = 2 ifTrue: [ aBlock value: fields next ] ].
 	field checkGrammarUpTo: field end
 ]
 
@@ -274,18 +285,6 @@ GtsV2FrameEnvelope >> checkSignatures: field newer: newer [
 		(previous isNotNil and: [ (previous compare: orderKey) >= 0 ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unordered_or_repeated' ].
 		previous := orderKey ]
-]
-
-{ #category : #accessing }
-GtsV2FrameEnvelope >> sealedCritical [
-	"The envelope field critical as read: true, false or nil when it is not a flag."
-	^ critical
-]
-
-{ #category : #accessing }
-GtsV2FrameEnvelope >> sealedTransparentFlag [
-	"The envelope field transparent as read: true, false or nil when it is not a flag."
-	^ transparent
 ]
 
 { #category : #copying }
@@ -328,8 +327,14 @@ GtsV2FrameEnvelope >> isRegistry3Metadata [
 
 { #category : #testing }
 GtsV2FrameEnvelope >> breaksPlainStorage: storage [
-	"Whether a frame of a registry 3 type whose payload is stored plain (P1 3.2) has another storage form that the reader holds. An unknown form is judged as an unknown codec (P2-60)."
-	^ self isRegistry3Metadata and: [ (frameType between: 23 and: 26) and: [ storage isZstd or: [ storage isReference ] ] ]
+	"Whether a frame of a registry 3 type whose payload is stored plain (P1 3.2, P11 1.1) has another storage form that the reader holds. An unknown form is judged as an unknown codec (P2-60)."
+	^ self isRegistry3Metadata and: [ (frameType = 20 or: [ frameType between: 23 and: 26 ]) and: [ storage isZstd or: [ storage isReference ] ] ]
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> isCertification [
+	"The certification frame of P11 1.1, which has no signatures."
+	^ frameType = 20 and: [ heldRegistry >= 3 ]
 ]
 
 { #category : #testing }

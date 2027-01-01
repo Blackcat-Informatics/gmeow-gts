@@ -39,7 +39,7 @@ use super::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
         ReadStop, WireFrame, WireRead, WireSegment,
     },
-    sealing::{SealedOutcome, KEYS, SEALED},
+    sealing::{InnerFrame, SealedOutcome, KEYS, SEALED},
     sparse::Referent,
     wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
@@ -845,6 +845,34 @@ fn too_deep(read: Result<(), FrameIssue>, refused: usize) -> FrameIssue {
     }
 }
 
+/// The bytes that a projection reads of a payload, with the offset of the first item too deep when
+/// there is one.
+type Readable<'f> = (&'f [u8], Option<usize>);
+
+/// What a projection reads of a payload in the state `state`, or `None` when a lenient fold gets
+/// nothing from the frame: a payload that is damaged, not checked or holds an item too deep leaves
+/// its frame opaque (P7 1.3, FOLD).
+///
+/// # Errors
+///
+/// Returns the issue of a payload that a strict projection cannot read.
+fn readable_payload<'f>(
+    state: &'f PayloadState<'_>,
+    lenient: bool,
+) -> Result<Option<Readable<'f>>, FrameIssue> {
+    match state {
+        PayloadState::Verified(bytes) => Ok(Some((bytes.as_ref(), None))),
+        PayloadState::Deep { .. } | PayloadState::Damaged(_) | PayloadState::Unchecked(_)
+            if lenient =>
+        {
+            Ok(None)
+        }
+        PayloadState::Deep { payload, offset } => Ok(Some((&payload[..*offset], Some(*offset)))),
+        PayloadState::Damaged(reason) => Err(FrameIssue::DamagedPayload(*reason)),
+        PayloadState::Unchecked(reason) => Err(FrameIssue::UncheckedPayload(*reason)),
+    }
+}
+
 /// The position of the last valid commit of a segment, when its commits can be read.
 fn last_valid_commit(wire: &WireSegment<'_>) -> Option<usize> {
     wire.commits
@@ -1009,23 +1037,22 @@ pub(crate) fn project_segments<'w>(
             if lenient && unknown_ancillary(frame.frame_type, frame.critical, reader_registry) {
                 continue;
             }
-            let (bytes, refused_at) = match &observed.payload.state {
-                PayloadState::Verified(bytes) => (bytes.as_ref(), None),
-                PayloadState::Deep { payload, offset } => (&payload[..*offset], Some(*offset)),
-                // A frame whose payload is damaged or not checked is opaque and gives the fold
-                // nothing (P7 1.3, FOLD); the ids of a `terms` frame stay reserved (P3 2.1).
-                PayloadState::Damaged(_) | PayloadState::Unchecked(_) if lenient => {
-                    dictionary.reserve_unread(frame.frame_type, frame.content);
-                    continue;
-                }
-                PayloadState::Damaged(reason) => {
-                    return Err(at(FrameIssue::DamagedPayload(*reason)))
-                }
-                PayloadState::Unchecked(reason) => {
-                    return Err(at(FrameIssue::UncheckedPayload(*reason)))
-                }
+            let Some((bytes, refused_at)) =
+                readable_payload(&observed.payload.state, lenient).map_err(at)?
+            else {
+                dictionary.reserve_unread(frame.frame_type, frame.content);
+                continue;
             };
             let Some((kind, content, payload)) = folded_view(observed, frame, bytes) else {
+                // The ids of an inner `terms` frame that is not folded stay reserved (P3 2.1).
+                if let Some(SealedOutcome::Opened(InnerFrame {
+                    frame_type: Some(kind),
+                    content,
+                    ..
+                })) = &observed.sealed
+                {
+                    dictionary.reserve_unread(*kind, content);
+                }
                 continue;
             };
             let read = match kind {

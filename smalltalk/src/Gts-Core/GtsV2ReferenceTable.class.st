@@ -44,7 +44,7 @@ GtsV2ReferenceTable >> targetAt: position type: type [
 	(entry first = type and: [ entry second and: [ #(linked healed) includes: entry third ] ])
 		ifFalse: [ ^ self damaged ].
 	result := entry fourth.
-	result state = #unchecked ifTrue: [ ^ result ].
+	(result state = #unchecked or: [ result deepBytes notNil ]) ifTrue: [ ^ result ].
 	(result state = #damaged or: [ result decoded isNil ]) ifTrue: [ ^ self damaged ].
 	^ result
 ]

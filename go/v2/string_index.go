@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"math"
 	"math/bits"
 	"slices"
 
@@ -104,7 +103,7 @@ func (f unitFilter) contains(key uint64) bool {
 // checkStringIndexPayload checks the P5-23d grammar of a decoded payload. No count is
 // trusted for an allocation: the fingerprints are a view of the payload.
 func checkStringIndexPayload(payload []byte) (unitFilter, *contentFailure) {
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(4)
 	var f unitFilter
 	f.seed = c.uint()
@@ -125,27 +124,6 @@ func checkStringIndexPayload(payload []byte) (unitFilter, *contentFailure) {
 	return f, nil
 }
 
-func (p *cursor) stringIndexPayload() {
-	p.record(4)
-	p.uint()
-	start := p.pos
-	length := p.uint()
-	if !p.stopped() && (length < minFilterSegment || length > maxFilterSegment || length&(length-1) != 0) {
-		p.fail(OutOfRange, start)
-	}
-	start = p.pos
-	count := p.uintIn(1, math.MaxUint64, OutOfRange)
-	if !p.stopped() && count > (1<<32-1)/length-2 {
-		p.fail(OutOfRange, start)
-	}
-	start = p.pos
-	fingerprints := p.bytes(-1)
-	if !p.stopped() && uint64(len(fingerprints)) != 2*(count+2)*length {
-		p.fail(WrongLength, start)
-	}
-	p.end()
-}
-
 // stringIndexBinding is the content record of a string index: the occurrence it
 // describes, the declared name and length of its unit and the scheme and law.
 type stringIndexBinding struct {
@@ -164,20 +142,22 @@ func (b stringIndexBinding) order() [2]uint64 {
 	return [2]uint64{b.target, *b.member + 1}
 }
 
-func checkStringIndexRecord(content []byte) (stringIndexBinding, *contentFailure) {
+// checkStringIndexRecord checks the values of the content record. newer states a segment
+// of a registry version above the reader's.
+func checkStringIndexRecord(content []byte, newer bool) (stringIndexBinding, *contentFailure) {
 	c := newFoldCursor(content)
 	var b stringIndexBinding
 	c.record(6)
 	b.target = c.uint()
-	if c.option(func() { member := c.uint(); b.member = &member }) && c.reason != "" {
+	if c.versionedOption(newer, func() { member := c.uint(); b.member = &member }) && c.reason != "" {
 		b.member = nil
 	}
 	c.record(2)
-	b.name.Algorithm = c.uintBetween(1, blake3Name, UnregisteredValue)
+	b.name.Algorithm = c.contentCode(blake3Name, newer)
 	copy(b.name.Digest[:], c.bytesOf(32))
 	b.length = c.uint()
-	c.uintBetween(1, binaryFuse16W11, UnregisteredValue)
-	b.law = c.uintBetween(1, exclusionAttested, UnregisteredValue)
+	c.contentCode(binaryFuse16W11, newer)
+	b.law = c.contentCode(exclusionAttested, newer)
 	if failure := c.failure(); failure != nil {
 		return stringIndexBinding{}, failure
 	}
@@ -218,8 +198,8 @@ func (s *stringIndexStore) observe(frameType uint64, known bool, unit *blobConte
 }
 
 // admit checks, orders and compares one index. A failure is a content failure of the frame.
-func (s *stringIndexStore) admit(position int, identifier Digest, content, payload []byte) (*stringIndex, *contentFailure) {
-	binding, failure := checkStringIndexRecord(content)
+func (s *stringIndexStore) admit(position int, identifier Digest, content, payload []byte, newer bool) (*stringIndex, *contentFailure) {
+	binding, failure := checkStringIndexRecord(content, newer)
 	if failure != nil {
 		return nil, failure
 	}

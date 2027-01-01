@@ -21,7 +21,8 @@ GtsV2CommitChecks class >> openedBy: identifier reader: version [
 
 { #category : #testing }
 GtsV2CommitChecks class >> needsDecoded: event [
-	^ event isIndex or: [ (event frame notNil and: [ event frame isStringIndex ]) or: [ #(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType ] ]
+	(event frame notNil and: [ event frame isRegistry3Metadata and: [ #(19 20 22 24 25) includes: event frameType ] ]) ifTrue: [ ^ true ].
+	^ event isIndex or: [ (#(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType) ]
 ]
 
 { #category : #testing }
@@ -115,14 +116,19 @@ GtsV2CommitChecks >> observe: event rowsDo: rows classifiedFindingsDo: aBlock [
 	validCommit := false.
 	position := position + 1.
 	identifier := event effectiveIdentifier.
+	"A row or pack frame after the fold of its segment has stopped is not judged (P7 R11)."
 	(event frameType isNotNil and: [ event frameType between: 1 and: 5 ]) ifTrue: [
-		graphs observe: event position: range leafCount - 1 rowsDo: rows report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ].
-		(foldStopped and: [ event frameType > 1 ]) ifTrue: [ graphs observeStoppedFold ] ].
+		(foldStopped and: [ event frameType > 1 ])
+			ifTrue: [ graphs observeStoppedFold ]
+			ifFalse: [
+				graphs observe: event position: range leafCount - 1 reader: reader rowsDo: rows report: [ :code :reason |
+					aBlock value: code value: reason value: position value: nil ] ] ].
 	(identifier isNotNil and: [ event frameType = 13 ]) ifTrue: [
-		packs observe: event position: range leafCount - 1 report: [ :code :reason |
-			aBlock value: code value: reason value: position value: nil ].
-		foldStopped ifTrue: [ packs observeStoppedFold ] ].
+		foldStopped
+			ifTrue: [ packs observeStoppedFold ]
+			ifFalse: [
+				packs observe: event position: range leafCount - 1 report: [ :code :reason |
+					aBlock value: code value: reason value: position value: nil ] ] ].
 	event isIndex
 		ifTrue: [
 			hasIndex := true.
@@ -170,7 +176,7 @@ GtsV2CommitChecks >> expectedTypeRuns [
 { #category : #validating }
 GtsV2CommitChecks >> checkIndex: event findingsDo: aBlock [
 	| reasons |
-	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader
+	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader afterStop: foldStopped
 			head: head range: range runs: self expectedTypeRuns packs: packs graphs: graphs ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |

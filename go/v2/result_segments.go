@@ -106,20 +106,23 @@ func (b *resultBuild) frameFindingList(index, position int, commits map[int][]st
 	fold := b.frameFindings(index, position)
 	sealed := b.sealedFindings(index, position)
 	wire := append(b.wireFrameFindings(index, position), commits[position]...)
-	return joinFrameFindings(position, b.kindOfFrame(b.wire.Segments[index].Items[position]), wire, sealed, fold)
+	return joinFrameFindings(position, b.kindOfFrame(b.wire.Segments[index].Items[position]), b.registry, wire, sealed, fold)
 }
 
-func joinFrameFindings(position int, kind uint64, wire, sealed []stepFinding, fold []Finding) []Finding {
-	// The items step decides the unsupported_critical of a frame whose type the reader
-	// does not hold (R4); the fold gives the finding of a value of a newer registry
-	// version at CONTENT (P7 section 3.2 and 3.3), so it stands later.
-	if kind > lastRegisteredFrame {
+func joinFrameFindings(position int, kind, reader uint64, wire, sealed []stepFinding, fold []Finding) []Finding {
+	// The items step decides the unsupported_critical or unknown_frame_type of a frame
+	// whose type the reader does not hold (R4); the fold gives the finding of a value of a
+	// newer registry version at CONTENT (P7 section 3.2 and 3.3), so it stands later.
+	if kind > lastRegisteredFrame && !heldFrameType(kind, reader) {
+		ofType := func(f Finding) bool {
+			return f.Code == FindingUnsupportedCritical || f.Code == FindingUnknownEnumerationValue && f.Reason == ReasonUnknownFrameType
+		}
 		for _, found := range fold {
-			if found.Code == FindingUnsupportedCritical {
+			if ofType(found) {
 				wire = append(wire, stepFinding{found, 4})
 			}
 		}
-		fold = slices.DeleteFunc(slices.Clone(fold), func(f Finding) bool { return f.Code == FindingUnsupportedCritical })
+		fold = slices.DeleteFunc(slices.Clone(fold), ofType)
 	}
 	wire = append(wire, sealed...)
 	if hasFinding(fold, FindingMalformedValue, position) || slices.ContainsFunc(sealed, func(f stepFinding) bool { return f.Code == FindingMalformedValue }) {

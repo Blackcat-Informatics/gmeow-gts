@@ -125,10 +125,26 @@ func (c descriptorCursor) grants() (out []FrozenField) {
 }
 
 func parseDescriptor(data []byte) (OperationDescriptor, Reason) {
-	if len(data) > 1<<20 {
-		return OperationDescriptor{}, OutOfRange
+	d, failure := decodeDescriptor(data, uint64(len(data)))
+	if failure != nil {
+		return d, failure.reason
 	}
-	c := descriptorCursor{newFoldCursor(data)}
+	return d, ""
+}
+
+// decodeDescriptor reads the descriptor of a payload of size bytes from data, which
+// holds the payload or its first bytes.
+func decodeDescriptor(data []byte, size uint64) (OperationDescriptor, *contentFailure) {
+	if size > 1<<20 {
+		return OperationDescriptor{}, &contentFailure{reason: OutOfRange}
+	}
+	c := descriptorCursor{newPayloadCursor(data)}
+	d := c.descriptor()
+	return d, c.done()
+}
+
+// descriptor reads the fields of the single descriptor record in order (P12-9).
+func (c descriptorCursor) descriptor() OperationDescriptor {
 	c.record(15)
 	d := OperationDescriptor{
 		Operation: c.label(4096), Code: c.asset(true), Entry: c.label(255), Runtime: c.label(255), ABI: c.positive(),
@@ -137,23 +153,25 @@ func parseDescriptor(data []byte) (OperationDescriptor, Reason) {
 	}
 	c.record(5)
 	d.Limits = OperationLimits{c.uint(), c.uint(), c.uint(), c.uint(), c.uint()}
-	return d, c.end()
+	return d
 }
 
-func checkP12Frame(kind uint64, content, decoded []byte, future bool) Reason {
+// checkP12Frame checks a state page or an executable frame whose payload has size
+// bytes, of which payload holds all or the first (P12-4).
+func checkP12Frame(kind uint64, content, payload []byte, size uint64, future bool) *contentFailure {
 	if kind == statePageType {
-		return checkStatePage(content, uint64(len(decoded)), future)
+		return checkStatePage(content, size, future)
 	}
 	c := newFoldCursor(content)
 	c.record(1)
-	rev := c.positive()
-	if future && rev > 1 {
-		return UnregisteredValue
+	revision := c.positive()
+	if c.reason == "" && future && revision > 1 {
+		return &contentFailure{reason: UnregisteredValue, unknown: true}
 	}
-	c.check(rev == 1, OutOfRange)
-	if why := c.end(); why != "" {
-		return why
+	c.check(revision == 1, OutOfRange)
+	if failure := c.done(); failure != nil {
+		return failure
 	}
-	_, why := parseDescriptor(decoded)
-	return why
+	_, failure := decodeDescriptor(payload, size)
+	return failure
 }

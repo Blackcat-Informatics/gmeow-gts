@@ -47,7 +47,7 @@ private fun runsToEnd(findings: List<ContentFinding>, code: String, inputSize: L
 
 /** Returns the first `end` of P7 1.2 that holds, for a file with no segment. */
 private fun noSegmentEnd(findings: List<ContentFinding>, inputSize: Long): FileEnd {
-    if (findings.any { it.code == "read_failed" || (it.code == "exceeds_capacity" && it.reason == "item_count") }) return FileEnd.NOT_READ
+    if (findings.any { it.code == "read_failed" || (it.code == "exceeds_capacity" && (it.reason == "item_count" || it.reason == "nesting_depth")) }) return FileEnd.NOT_READ
     if (runsToEnd(findings, "undelimitable_input", inputSize)) return FileEnd.UNDELIMITABLE
     if (runsToEnd(findings, "torn_tail", inputSize)) return FileEnd.TORN
     // A file with no segment has no last segment, so no commit holds.

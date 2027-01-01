@@ -4,8 +4,10 @@
 //! P5 section 4.3 findings for checked closing indexes and the P7 fold state of each index.
 
 use super::{
-    count, forward::Context, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError,
-    SealedFinding, WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
+    count,
+    forward::{is_sealed_segment, Context},
+    positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError, SealedFinding, WireFrame,
+    WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
 };
 use crate::v2::{
     frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
@@ -13,7 +15,7 @@ use crate::v2::{
     index_claims::CoveredClaims,
     reader::{ClosingFinding, ItemKind, PayloadState},
     sealing::{malformed_code, SEALED},
-    Decoder, HeaderError,
+    Decoder, HeaderError, MalformedReason,
 };
 use crate::wire;
 
@@ -237,6 +239,21 @@ fn unknown_enumeration(
     Ok(writer.0)
 }
 
+/// The outcome of an index frame in a segment that holds a `keys` or `sealed` frame (P8-28).
+pub(super) fn refuse_in_sealed_segment(
+    frame: &WireFrame<'_>,
+    item: &WireItem,
+    found: &mut Vec<(u8, Vec<u8>)>,
+) -> Result<FoldState, ResultError> {
+    let finding = SealedFinding::at_item(
+        frame.position,
+        MALFORMED_VALUE,
+        malformed_code(MalformedReason::ForbiddenCombination),
+    );
+    found.push((11, positioned_finding(&finding, item)?));
+    Ok(FoldState::Opaque(OPAQUE_MALFORMED))
+}
+
 pub(super) fn judge(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
@@ -257,6 +274,11 @@ pub(super) fn judge(
             )?,
         ));
         return Ok(FoldState::Opaque(3));
+    }
+    // P8-28: a segment that holds a `keys` or `sealed` frame has no index frame, so no claim of
+    // one is checked. The rule reads no byte of the payload, so it stands before a failure of it.
+    if is_sealed_segment(segment, place.registry) {
+        return refuse_in_sealed_segment(frame, item, found);
     }
     let check = segment
         .indexes

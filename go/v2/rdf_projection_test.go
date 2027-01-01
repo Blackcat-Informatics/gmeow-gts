@@ -147,3 +147,21 @@ func TestRDFProjectionRejectsDuplicateAnnotationsBeforeResolvingTerms(t *testing
 	}
 	requireFrameRefusal(t, 4, content, payload, "unordered_or_repeated")
 }
+
+// A typed failure decided before the first item too deep stands before the refusal,
+// also for a frame type that gives no row (P1 6.3a).
+func TestRDFProjectionReportsTheFailureThatStandsBeforeADepthRefusal(t *testing.T) {
+	for name, reason := range map[string]string{
+		"nesting-precedence-shallow-rows-typed-failure":        "wrong_length",
+		"nesting-precedence-shallow-suppression-typed-failure": "wrong_length",
+		"nesting-payload.plain-1025-refused":                   "nesting_depth",
+	} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P1", name+".bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if projection, err := v2.ReadWire(data, v2.ReaderCapacity()).WholeRDFProjection(); projection != nil || err == nil || !strings.HasSuffix(err.Error(), ": "+reason) {
+			t.Fatalf("%s: projection = %v, error %v, want %s", name, projection, err, reason)
+		}
+	}
+}

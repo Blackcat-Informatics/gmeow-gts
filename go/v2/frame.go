@@ -93,24 +93,13 @@ type Frame struct {
 	// parity frame at which reading resumed, when that anchor is not the head before it
 	// (P1 section 3.4, step 4).
 	detached bool
-	// PayloadFailure is the first typed failure of the grammar of a verified
-	// payload that holds CBOR, with its reason and its offset in the decoded
-	// payload (offset 0 for a failure of the content record). It is nil for a
-	// payload without one and for a frame whose payload is not CBOR; when it is
-	// set and no envelope field is malformed, Malformed holds its reason.
-	PayloadFailure        *PayloadFailure
+	// depth is the refusal of the payload for its depth until the content phase settles it.
+	depth                 *depthRefusal
 	contentWithinCapacity bool
 	// contentSize, storedSize and signaturesSize are the lengths of the content
 	// element, the stored payload and the signatures element as the envelope reads
 	// them; the profile checks of PF-dist read them from the envelope of an item.
 	contentSize, storedSize, signaturesSize uint64
-}
-
-// PayloadFailure is a violation of the typed grammar of a decoded payload.
-type PayloadFailure struct {
-	Reason Reason
-	// Offset is the offset in the decoded payload of the byte that decides it.
-	Offset int
 }
 
 type frameFields struct {
@@ -318,11 +307,7 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		if storage == "" && !f.storedPlain {
 			storage = ForbiddenCombination
 		}
-		content := r.content
-		if content == "" && f.Content != nil {
-			content = checkStringIndexContent(f.Content)
-		}
-		tailReason = firstReason(content, r.length, r.digest, storage, r.payload, r.id)
+		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
 	}
 	if f.structural && f.Content != nil {
 		tailReason = firstReason(r.content, checkContent(indexType, f.Content), tailReason)
@@ -509,4 +494,43 @@ func checkContent(frameType uint64, item []byte) Reason {
 	shape := shapeOf(frameType)
 	shape.feed(item)
 	return shape.verdict()
+}
+
+// unknownCode judges a code above the last code of registry version 1 in a
+// segment of registry version segment, for a reader that implements version
+// reader (P1 section 2.7). introduced is the version that registers the code, or
+// zero when none does. A segment above the reader's version decides nothing: the
+// table of P2 section 3.3 handles the value and nothing is malformed for being
+// unknown. So does a code that the segment's own version registers, which the
+// grammar does not read. Otherwise the value is forbidden_combination when a
+// later version that the reader implements registers it, and unregistered_value
+// when none does.
+func unknownCode(segment, reader, introduced uint64) (reason Reason, decided bool) {
+	switch {
+	case segment > reader, introduced != 0 && introduced <= segment:
+		return "", false
+	case introduced != 0 && introduced <= reader:
+		return ForbiddenCombination, true
+	}
+	return UnregisteredValue, true
+}
+
+// frameTypeSince gives the registry version that registers a frame type above
+// the last of version 1: keys and sealed in version 2 and the extension frames
+// in version 3 (P2).
+func frameTypeSince(code uint64) uint64 {
+	switch code {
+	case 17, 18:
+		return 2
+	case 19, 20, structuralIndexType, 22, statePageType, executableType, stringIndexType, sourceIndexType:
+		return 3
+	}
+	return 0
+}
+
+// heldFrameType reports whether a reader of registry version reader holds a frame type above the
+// last of version 1.
+func heldFrameType(code, reader uint64) bool {
+	since := frameTypeSince(code)
+	return since != 0 && since <= reader
 }

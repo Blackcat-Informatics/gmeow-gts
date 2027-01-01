@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedReader,
 	#superclass : #Object,
-	#instVars : [ 'segments', 'input', 'shadow' ],
+	#instVars : [ 'segments', 'input', 'shadow', 'openings', 'substituted' ],
 	#category : #'Gts-Core'
 }
 
@@ -22,10 +22,12 @@ GtsV2SealedReader class >> read: bytes segmentKeys: segmentKeys recipientKeys: r
 ]
 
 { #category : #reading }
-GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget: budget registry: readerRegistry [
-	| wire failed current segmentList position remaining |
+GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget: payloadBudget registry: readerRegistry [
+	| budget wire failed current segmentList position remaining |
 	input := validated.
+	budget := payloadBudget copy registryVersion: readerRegistry; yourself.
 	segments := OrderedCollection new.
+	substituted := OrderedCollection new.
 	failed := Dictionary new.
 	wire := GtsV2Wire inspect: bytes budget: budget.
 	wire format = #v2 ifFalse: [ ^ self ].
@@ -41,60 +43,80 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 					position := position + 1.
 					current add: position -> event ] ] ]
 		decodedWhen: [ :event | readerRegistry >= 2 and: [ event frameType = 17 ] ].
-	segmentList do: [ :pair | | opener opening |
+	openings := segmentList collect: [ :pair | | opener |
 		opener := pair first opener.
-		opening := GtsV2SealedOpening
-			input: validated
-			work: work
-			failedOpenings: failed
-			totalBudget: remaining.
-		opening readerRegistry: readerRegistry.
-		(opener notNil and: [ opener identifier notNil and: [ opener registry >= 2 and: [ readerRegistry >= 2 ] ] ])
-			ifTrue: [
-				segments add: (opening
-					openSegmentItems: pair second asArray
-					header: opener identifier
-					newer: opener registry > readerRegistry) ]
-			ifFalse: [ segments add: #() ] ].
-	self foldInnerFramesOver: wire bytes: bytes budget: budget
+		(opener notNil and: [ opener identifier notNil and: [ opener registry >= 2 and: [ readerRegistry >= 2 ] ] ]) ifTrue: [
+			(GtsV2SealedOpening
+				input: validated
+				work: work
+				failedOpenings: failed
+				totalBudget: remaining)
+				readerRegistry: readerRegistry;
+				segmentItems: pair second asArray header: opener identifier registry: opener registry;
+				yourself ] ].
+	(openings anySatisfy: [ :opening | opening notNil and: [ opening hasFrames ] ])
+		ifTrue: [ self openFramesOver: wire bytes: bytes budget: budget ].
+	segments := openings collect: [ :opening | opening ifNil: [ #() ] ifNotNil: [ opening finish ] ].
+	substituted do: [ :frame | self adopt: shadow outcomeAt: frame ].
+	(segments anySatisfy: [ :frames | frames anySatisfy: [ :frame | frame isResolved ] ]) ifFalse: [ shadow := nil ]
 ]
 
 { #category : #folding }
-GtsV2SealedReader >> foldInnerFramesOver: wire bytes: bytes budget: budget [
-	"Step 10 of P8 7.2 for the inner frames that the typed fold of the clear frames judges (terms, bindings, suppression, external, pack declarations and the unsupported values): the read is replayed through a second wire-findings pass in which each opened sealed frame stands as its inner frame (P8 6.7), so that the rules, their state across frames and their order are those of the clear frame of the same type. Only the outcomes at the sealed frames are kept."
-	| byOffset substituted |
-	byOffset := Dictionary new.
-	segments do: [ :frames | frames do: [ :frame | byOffset at: frame offset put: frame ] ].
-	(byOffset values anySatisfy: [ :frame | frame isResolved ]) ifFalse: [ ^ self ].
+GtsV2SealedReader >> openFramesOver: wire bytes: bytes budget: budget [
+	"Steps 2 to 10 of P8 7.2 in the order of the fold. The read is replayed through a second wire-findings pass in which each opened sealed frame stands as its inner frame (P8 6.7), so that the rules, their state across frames and their order are those of the clear frame of the same type. A frame is opened when the replay reaches it, for a frame after the fold of its segment has stopped is not opened (P8-33)."
+	| current position |
 	shadow := GtsV2WireFindings
 		on: bytes
 		budget: budget sealedFreshCopy
 		held: #()
 		trusted: #()
 		work: GtsV2WorkBudget unlimited.
-	substituted := OrderedCollection new.
+	current := 0.
+	position := 0.
 	wire
-		eventsDo: [ :event | shadow observe: (self standIn: event for: byOffset into: substituted) ]
-		decodedWhen: [ :event | (event frameType notNil and: [ event frameType between: 17 and: 18 ]) or: [ GtsV2CommitChecks needsDecoded: event ] ].
-	shadow finishSegment.
-	substituted do: [ :frame | self adopt: shadow outcomeAt: frame ]
+		eventsDo: [ :event |
+			event startsSegment
+				ifTrue: [ current := current + 1. position := 0 ]
+				ifFalse: [ (current > 0 and: [ self counts: event ]) ifTrue: [ position := position + 1 ] ].
+			(event kind = #frame and: [ event frameType notNil and: [ event frameType between: 17 and: 18 ] ])
+				ifTrue: [ self open: event at: position with: (openings at: current ifAbsent: [ nil ]) ]
+				ifFalse: [ shadow observe: event ] ]
+		decodedWhen: [ :event | GtsV2CommitChecks needsDecoded: event ].
+	shadow finishSegment
 ]
 
 { #category : #folding }
-GtsV2SealedReader >> standIn: event for: byOffset into: substituted [
-	"The event of the clear read that stands for a sealed frame: its inner frame when the inner type is judged by the typed fold, an unknown critical frame when the inner frame is unsupported, and the event itself otherwise."
-	| frame inner envelope |
-	(event kind = #frame and: [ event frameType notNil and: [ event frameType between: 17 and: 18 ] ]) ifFalse: [ ^ event ].
-	frame := byOffset at: event offset ifAbsent: [ nil ].
-	(frame notNil and: [ frame isResolved and: [ frame opaqueReason isNil ] ]) ifFalse: [ ^ self neutral: event ].
+GtsV2SealedReader >> open: event at: index with: opening [
+	"Judge a keys or sealed frame and let the replay observe the frame that stands for it. An inner payload with an item deeper than the nesting bound is refused, and the frame then has no inner frame, unless its content record or typed grammar fails first."
+	| stopped frame inner |
+	opening ifNil: [ ^ shadow observe: (self neutral: event) ].
+	stopped := shadow isFoldStopped.
+	frame := opening openItemAt: index stopped: stopped.
+	inner := self standIn: event for: frame.
+	(frame isResolved and: [ frame inner isDeep and: [ (shadow typedFailureBeforeDepthOf: inner) isNil ] ])
+		ifTrue: [
+			substituted remove: frame.
+			frame refuseDepth.
+			inner := self neutral: event ].
+	shadow observe: inner.
+	stopped ifFalse: [ opening settleItemAt: index as: frame ]
+]
+
+{ #category : #folding }
+GtsV2SealedReader >> standIn: event for: frame [
+	"The event of the clear read that stands for a keys or sealed frame: its inner frame when the inner type is judged by the typed fold, an unknown critical frame when the inner frame is unsupported, and a neutral frame otherwise."
+	| inner envelope copy |
+	(frame isResolved and: [ frame opaqueReason isNil ]) ifFalse: [ ^ self neutral: event ].
 	inner := frame inner.
 	frame isUnsupported
 		ifTrue: [ envelope := event frame sealedInnerType: 255 content: #[128] critical: true ]
 		ifFalse: [
-			(inner innerType between: 10 and: 11) ifTrue: [ ^ self neutral: event ].
+			inner frameType ifNil: [ ^ self neutral: event ].
 			envelope := event frame sealedInnerType: inner frameType content: inner content critical: true ].
 	substituted add: frame.
-	^ event sealedInnerFrame: envelope decoded: inner payload
+	copy := event sealedInnerFrame: envelope decoded: inner payload.
+	inner isDeep ifTrue: [ copy holdDeepPayload ].
+	^ copy
 ]
 
 { #category : #folding }
@@ -107,7 +129,8 @@ GtsV2SealedReader >> neutral: event [
 GtsV2SealedReader >> adopt: shadow outcomeAt: frame [
 	"The findings, the fold state and the rebuilds that the typed fold gave the inner frame become those of the sealed frame; a finding that names the frame type names the sealed frame."
 	| state |
-	frame addInnerFindings: ((shadow frameFindingsAt: frame offset) collect: [ :finding |
+	"The report of the read gives the finding of a healed link."
+	frame addInnerFindings: (((shadow frameFindingsAt: frame offset) reject: [ :finding | finding first = 12 ]) collect: [ :finding |
 		finding first = 6
 			ifTrue: [ finding copy at: 3 put: { 2. { 2. frame frameType } }; yourself ]
 			ifFalse: [ finding ] ]).

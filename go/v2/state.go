@@ -13,25 +13,25 @@ import (
 
 const statePageType = 23
 
-func checkStatePage(content []byte, length uint64, future bool) Reason {
+func checkStatePage(content []byte, length uint64, future bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(6)
 	revision := c.uint()
 	if future && revision > 2 {
-		return UnregisteredValue
+		return &contentFailure{reason: UnregisteredValue, unknown: true}
 	}
 	c.check(revision > 0 && revision <= 2, OutOfRange)
 	c.bytesOf(32)
 	c.record(2)
 	c.record(2)
-	c.code(1)
+	c.contentCode(1, future)
 	c.bytesOf(32)
 	c.uint()
 	c.uintBetween(0, 1, OutOfRange)
 	c.uintBetween(0, 4096, OutOfRange)
 	n := c.uintBetween(9, 65872, OutOfRange)
 	c.check(n == length, inconsistentCounts)
-	return c.end()
+	return c.done()
 }
 
 // StateStorage supplies a stable locked file. LockState(false) takes a shared

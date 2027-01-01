@@ -16,52 +16,37 @@ GtsV2SealedTyped class >> bytes: field size: size [
 	^ field bytesStartingAt: (field byteBodyOfSize: size)
 ]
 
-{ #category : #fields }
-GtsV2SealedTyped class >> field: field role: role [
-	"The role names of the clear frame shapes of P1, checked by the envelope's own routines (wrong_type, wrong_length, not_deterministic)."
-	GtsV2FrameEnvelope new checkField: field role: role
-]
-
 { #category : #parsing }
 GtsV2SealedTyped class >> keysPayload: bytes newer: newer [
 	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes."
-	| walker limit finish whole fields entries recipients list |
-	walker := GtsV2CborWalker on: bytes.
-	limit := bytes size + 1.
-	finish := [ walker itemEndAt: 1 limit: limit ]
-		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
-	whole := GtsV2Field walker: walker from: 1 to: finish.
-	fields := whole fields: 2.
-	entries := OrderedCollection new.
-	list := fields next list.
-	[ list hasNext ] whileTrue: [ | entry |
-		entry := list next fields: 3.
-		entries add: { self bytes: entry next size: 32. self cipherOf: entry next newer: newer. self bytes: entry next } ].
-	recipients := OrderedCollection new.
-	list := fields next list.
-	[ list hasNext ] whileTrue: [ | entry |
-		entry := list next fields: 5.
-		recipients add: {
-			self suiteOf: entry next newer: newer.
-			self bytes: entry next size: 32.
-			self bytes: entry next size: 32.
-			self bytes: entry next.
-			self bytes: entry next } ].
-	finish = limit ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	^ { entries asArray. recipients asArray }
+	| cursor entries recipients |
+	cursor := GtsV2PayloadCursor on: bytes.
+	^ [ cursor requireArray: 2.
+		entries := OrderedCollection new.
+		(cursor readHead: 4) timesRepeat: [
+			cursor requireArray: 3.
+			entries add: { cursor readByteStringOfSize: 32. self codeFrom: cursor newer: newer. cursor readByteString } ].
+		recipients := OrderedCollection new.
+		(cursor readHead: 4) timesRepeat: [
+			cursor requireArray: 5.
+			recipients add: {
+				self codeFrom: cursor newer: newer.
+				cursor readByteStringOfSize: 32.
+				cursor readByteStringOfSize: 32.
+				cursor readByteString.
+				cursor readByteString } ].
+		cursor requireEnd.
+		{ entries asArray. recipients asArray } ]
+		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ]
 ]
 
 { #category : #parsing }
-GtsV2SealedTyped class >> cipherOf: field newer: newer [
+GtsV2SealedTyped class >> codeFrom: cursor newer: newer [
+	"A cipher or suite code; the reader holds the code 1 alone."
 	| code |
-	code := field uint.
+	code := cursor readHead: 0.
 	(code = 0 or: [ newer not and: [ code ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	^ code
-]
-
-{ #category : #parsing }
-GtsV2SealedTyped class >> suiteOf: field newer: newer [
-	^ self cipherOf: field newer: newer
 ]
 
 { #category : #parsing }

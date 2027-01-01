@@ -4,7 +4,7 @@
 
 from ._zstd import reference_compressor
 from .frame import _COMMIT, _PARITY, _STATE_PAGE, _check_depth, _encode_frame
-from .framing import ItemFramingError, item_end
+from .framing import NESTING_LIMIT, ItemFramingError, item_end
 from .header import _WRITER_REGISTRY_VERSION, Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
 from .items import encode_locator, encode_offsets
@@ -24,14 +24,15 @@ def filler(data: bytes, start: int) -> bytes | None:
     the item (P1 section 6) end exactly at the end of the run, with no malformation
     (P1-108). The walk is deterministic, so the first completion point is the run's
     length. A complete item returns `b""`. The function returns None when the walk
-    meets malformation, when no run of at most `RESYNC_MAX` bytes completes the item
-    (the tears that no filler completes, P1 section 6), and when `start` is 0: the
-    first item of a file takes no filler.
+    meets malformation, when it meets an item deeper than the nesting limit, which no
+    writer writes (P1-120), when no run of at most `RESYNC_MAX` bytes completes the
+    item (the tears that no filler completes, P1 section 6), and when `start` is 0:
+    the first item of a file takes no filler.
     """
     if start == 0:
         return None
     try:
-        item_end(data, start)
+        item_end(data, start, NESTING_LIMIT)
     except ItemFramingError as error:
         if error.reason != "torn_tail":
             return None
@@ -39,7 +40,7 @@ def filler(data: bytes, start: int) -> bytes | None:
         return b""
     padded = bytes(data) + _ZERO_BYTE * RESYNC_MAX
     try:
-        end = item_end(padded, start)
+        end = item_end(padded, start, NESTING_LIMIT)
     except ItemFramingError:
         return None
     return padded[len(data) : end]

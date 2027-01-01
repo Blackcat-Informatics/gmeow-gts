@@ -15,6 +15,9 @@ type contentFailure struct {
 	unknown bool
 	formed  bool
 	count   uint64
+	// payload is set for a failure in the bytes of a payload, and short when it
+	// needs a byte past their end.
+	payload, short bool
 }
 
 // opaqueReason is the opaque reason that a content failure gives its frame (P2).
@@ -36,16 +39,24 @@ type foldCursor struct {
 	// unknown is set when the first failure of the cursor is a content code that
 	// the reader does not hold in a segment of a registry version above the reader's.
 	unknown bool
+	// payload is set for a cursor over the bytes of a payload.
+	payload bool
 }
 
 func newFoldCursor(data []byte) *foldCursor { return &foldCursor{rdfCursor: rdfCursor{data: data}} }
+
+func newPayloadCursor(data []byte) *foldCursor {
+	c := newFoldCursor(data)
+	c.payload = true
+	return c
+}
 
 // failure is the failure of the cursor, or nil while it has none.
 func (c *foldCursor) failure() *contentFailure {
 	if c.reason == "" {
 		return nil
 	}
-	return &contentFailure{reason: c.reason, unknown: c.unknown}
+	return &contentFailure{reason: c.reason, unknown: c.unknown, payload: c.payload, short: c.short}
 }
 
 // contentCode reads a content code in 1..last. A larger value is an unknown content
@@ -90,10 +101,13 @@ func (c *foldCursor) boolean() bool {
 }
 
 // option reads option(T): [1] or [2, T], decoding the value with decode for [2, T].
-func (c *foldCursor) option(decode func()) bool {
+func (c *foldCursor) option(decode func()) bool { return c.versionedOption(false, decode) }
+
+// versionedOption reads option(T) with the tag as a content code of contentCode.
+func (c *foldCursor) versionedOption(newer bool, decode func()) bool {
 	length := c.list()
 	c.check(length > 0, WrongLength)
-	tag := c.uintBetween(1, 2, UnregisteredValue)
+	tag := c.contentCode(2, newer)
 	c.check(length == tag, WrongLength)
 	if tag == 2 && c.reason == "" {
 		decode()
@@ -114,6 +128,33 @@ func (c *foldCursor) bytesOf(length int) []byte {
 	body := c.body(2)
 	c.check(len(body) == length, WrongLength)
 	return body
+}
+
+// closedItem reads one item of the closed grammar (P1 1.1) in byte order.
+func (c *foldCursor) closedItem() []byte {
+	start := c.pos
+	for pending := uint64(1); pending > 0 && c.reason == ""; pending-- {
+		if c.pos >= len(c.data) {
+			c.reason, c.short = WrongLength, true
+			break
+		}
+		switch first := c.data[c.pos]; {
+		case first>>5 <= 1:
+			c.takeHead(first>>5, false)
+		case first>>5 == 2:
+			c.body(2)
+		case first>>5 == 3:
+			c.textValue()
+		case first>>5 == 4:
+			// More children than bytes end the walk at the end of the bytes.
+			pending += min(c.list(), uint64(len(c.data)))
+		case first == 0xf4 || first == 0xf5:
+			c.pos++
+		default:
+			c.reason = WrongType
+		}
+	}
+	return c.data[start:c.pos]
 }
 
 // done fails with wrong_length when bytes remain, and returns the failure or nil.

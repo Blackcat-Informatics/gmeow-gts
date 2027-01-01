@@ -39,14 +39,12 @@ fun payloadState(check: PayloadCheck): TypedPayloadState =
             val reason = if (check.reason == PayloadReason.UNKNOWN_CODEC) {
                 "unknown_codec"
             } else {
-                require(check.reason in capacityReasons) { "an unchecked payload requires a codec or capacity reason, got ${check.reason}" }
+                require(check.reason in PAYLOAD_LIMITS) { "an unchecked payload requires a codec or capacity reason, got ${check.reason}" }
                 "exceeds_capacity"
             }
             UncheckedPayload(reason)
         }
     }
-
-private val capacityReasons = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED)
 
 /**
  * Returns the P7 `fold_state` of a frame of a segment of a read: `opaque` with its reason for an

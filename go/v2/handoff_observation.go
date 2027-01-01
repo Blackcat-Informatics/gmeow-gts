@@ -512,6 +512,11 @@ func gcmSIVSeal(key, nonce, associated, plaintext []byte) ([]byte, error) {
 func (r *releaseWriter) seal(inner uint64, content, payload []byte) error {
 	digest := hash("gts2 payload", payload)
 	record := encArray(encUint(inner), content, encUint(uint64(len(payload))), encBytes(digest[:]), encArray(encUint(1)), encBytes(payload))
+	return r.sealRecord(record)
+}
+
+// sealRecord writes a sealed frame whose plaintext is record and its padding.
+func (r *releaseWriter) sealRecord(record []byte) error {
 	padded := append([]byte(nil), record...)
 	padded = append(padded, make([]byte, padme(uint64(len(record)))-uint64(len(record)))...)
 	associated := encArray(encBytes(r.w.opener[:]), encBytes(r.key.KeyID[:]), encBytes(r.context), encUint(0), encUint(r.ordinal))

@@ -4,10 +4,9 @@
 
 from dataclasses import dataclass
 
-from ._content import ContentError, UnknownContentCode
+from ._content import ContentError, UnknownContentCode, content_code
 from ._decode import _Decoder
 from .frame import Frame
-from .framing import ItemFramingError, item_end
 from .state_image import Pin
 
 _CERTIFICATION = 20
@@ -123,9 +122,12 @@ def _limits(cursor: _Decoder) -> tuple[int, ...]:
     return tuple(cursor.uint() for _ in range(5))
 
 
-def descriptor(payload: bytes | memoryview) -> Descriptor:
-    """Read a closed operation descriptor without loading its assets or runtime."""
-    if len(payload) > 1 << 20:
+def descriptor(payload: bytes | memoryview, size: int | None = None) -> Descriptor:
+    """Read a closed operation descriptor without loading its assets or runtime.
+
+    `size` is the length of the whole payload where `payload` is its first bytes.
+    """
+    if (len(payload) if size is None else size) > 1 << 20:
         raise ContentError("out_of_range", 0)
     cursor = _Decoder(payload, 0, ContentError)
     cursor.record(15)
@@ -151,38 +153,38 @@ def descriptor(payload: bytes | memoryview) -> Descriptor:
     return result
 
 
+def check_snapshot_payload(payload: bytes | memoryview) -> None:
+    """Check the pair, the role and the closed grammar of a snapshot (P10 4.1)."""
+    cursor = _Decoder(payload, 0, ContentError)
+    cursor.record(2)
+    cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
+    cursor.closed_item()
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
+
+
 def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
     """Check only the carrier of a snapshot or certification frame.
 
-    The operation that uses the frame judges the evidence it carries.
+    The envelope check has judged the flags and the empty content record. The
+    operation that uses the frame judges the evidence it carries.
     """
-    certification = frame.frame_type == _CERTIFICATION
-    if (
-        frame.critical
-        or frame.transparent
-        or (certification and (frame.storage is not None or frame.signatures))
-    ):
-        raise ContentError("forbidden_combination", 0)
-    _Decoder(frame.content, 0, ContentError).record(0)
-    try:
-        whole = item_end(bytes(payload)) == len(payload)
-    except ItemFramingError:
-        whole = False
-    if not whole:
-        raise ContentError("wrong_length", 0)
-    _Decoder(payload, 0, ContentError).closed_item()
-    cursor = _Decoder(payload, 0, ContentError)
-    if not certification:
-        cursor.record(2)
-        cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
+    if frame.frame_type != _CERTIFICATION:
+        check_snapshot_payload(payload)
         return
+    if frame.storage is not None or frame.signatures:
+        raise ContentError("forbidden_combination", 0)
     if len(payload) > _CERTIFICATION_BYTES:
         raise ContentError("out_of_range", 0)
+    # The record names every item, so its fields judge the payload in wire order.
+    cursor = _Decoder(payload, 0, ContentError)
     cursor.record(4)
     cursor.bytes()
     _byte_strings(cursor, 1, 2)
     cursor.option(cursor.bytes)
     _byte_strings(cursor, 0, 16)
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
 
 
 def _byte_strings(cursor: _Decoder, minimum: int, maximum: int) -> None:
@@ -200,8 +202,13 @@ def check_operation(
     payload: bytes | memoryview,
     *,
     newer: bool = False,
+    size: int | None = None,
 ) -> None:
-    """Check only the local P12-4 constraints on an admitted envelope."""
+    """Check only the local P12-4 constraints on an admitted envelope.
+
+    `size` is the length of the whole payload where `payload` is its first bytes.
+    """
+    size = len(payload) if size is None else size
     cursor = _Decoder(content, 0, ContentError)
     cursor.record(1 if kind == 24 else 6)
     offset = cursor.offset
@@ -211,12 +218,16 @@ def check_operation(
             raise UnknownContentCode(revision, offset)
         raise ContentError("out_of_range", offset)
     if kind == 24:
-        descriptor(payload)
+        descriptor(payload, size)
         return
     cursor.bytes(32)
-    _pin(cursor)
+    cursor.record(2)
+    cursor.record(2)
+    content_code(cursor, 1, 3)
+    cursor.bytes(32)
+    cursor.uint()
     cursor.uint(maximum=1)
     cursor.uint(maximum=4096)
     offset = cursor.offset
-    if cursor.uint(minimum=9, maximum=65872) != len(payload):
+    if cursor.uint(minimum=9, maximum=65872) != size:
         raise ContentError("inconsistent_counts", offset)

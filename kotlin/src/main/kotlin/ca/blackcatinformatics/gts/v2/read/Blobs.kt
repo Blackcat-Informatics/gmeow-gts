@@ -35,10 +35,14 @@ class PackContent(val members: List<PackMember>) : BlobContent
  * [UnknownContentCode], [PackError] or [EntryListError] for the first violation, and
  * [IllegalArgumentException] for a frame outside the blob part.
  */
-fun decodeBlobContent(frame: Frame, decoded: WireBytes, newer: Boolean = false): BlobContent {
-    val decoder = Decoder(frame.content.view, 0, ::ContentError)
+fun decodeBlobContent(frame: Frame, decoded: WireBytes, newer: Boolean = false): BlobContent =
+    decodeBlobContent(frame.frameType, frame.content.view, frame.decodedLength, decoded, newer)
+
+/** Interprets the [content] record and the payload of a blob frame whose whole payload has [decodedLength] bytes. */
+internal fun decodeBlobContent(frameType: ULong, content: WireBytes, decodedLength: ULong, decoded: WireBytes, newer: Boolean): BlobContent {
+    val decoder = Decoder(content, 0, ::ContentError)
     val memberKind: MemberKind
-    when (frame.frameType) {
+    when (frameType) {
         12uL -> {
             decoder.record(3)
             decoder.record(2)
@@ -53,14 +57,14 @@ fun decodeBlobContent(frame: Frame, decoded: WireBytes, newer: Boolean = false):
             val unitLength = decoder.uint()
             return PackContent(decodePack(decoded, memberCount, unitLength, newer))
         }
-        8uL, 9uL, 10uL, 11uL -> memberKind = MemberKind.entries[(frame.frameType - 8uL).toInt()]
+        8uL, 9uL, 10uL, 11uL -> memberKind = MemberKind.entries[(frameType - 8uL).toInt()]
         else -> throw IllegalArgumentException("frame is outside the blob part")
     }
 
     decoder.record(intArrayOf(1, 2, 4, 3)[memberKind.code - 1])
     val digest = decoder.bytes(32)
     val isRebuild = memberKind.code >= MemberKind.RECIPE.code
-    val length = if (isRebuild) decoder.uint() else frame.decodedLength
+    val length = if (isRebuild) decoder.uint() else decodedLength
     val media =
         if (memberKind == MemberKind.BLOB || memberKind == MemberKind.RECIPE) BlobMedia(decoder.option { decoder.textView() }) else BlobMedia(null)
     var entries: List<Entry> = emptyList()

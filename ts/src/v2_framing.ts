@@ -37,8 +37,25 @@ export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     11n,
     13n,
     15n,
+    17n,
+    19n,
+    20n,
     21n,
+    22n,
+    24n,
     25n,
+    26n,
+]);
+
+/**
+ * The CBOR payloads whose grammar names no item as deep as the bound, those of `keys`,
+ * `certification` and `source_index`: a part that judges one of them fails on a shallower item
+ * first, so only a frame that no part judges is refused for depth (P1 6.3a).
+ */
+export const SHALLOW_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
+    17n,
+    20n,
+    26n,
 ]);
 type EnvelopeReason =
     | "wrong_type"

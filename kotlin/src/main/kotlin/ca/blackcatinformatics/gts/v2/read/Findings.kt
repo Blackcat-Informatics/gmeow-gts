@@ -167,6 +167,8 @@ val REASON_CODES: Map<String, Int> =
         "failed_openings" to 96,
         "aead" to 97,
         "commitment" to 98,
+        // The first item deeper than the nesting limit in a root, for a reader of registry version 3 or later (P1 6.3a).
+        "nesting_depth" to 100,
         // The reasons of registry version 3 that a payload reference, a summary and a string index give (P1 3.1a, P5 4.5, P5 4.6).
         "summary_range" to 101,
         "summary_membership" to 102,
@@ -249,13 +251,16 @@ private val CAPACITY_STEPS: Map<String, Int> =
         "total_decoded" to 7,
         "total_rebuilt" to 14,
         "total_formed" to 11,
+        // A refusal in a decoded payload is the payload check's (R7); one in the wire framing states step 2 itself.
+        "nesting_depth" to 7,
     )
 
 /** Returns the step of the procedure that produces a finding of `code` and `reason`. */
 fun findingStep(code: String, reason: String?): Int {
     if (code == "exceeds_capacity") return CAPACITY_STEPS[reason.toString()] ?: 11
-    // The items step (R4) judges an envelope's frame type and an item's kind.
-    if (code == "unknown_enumeration_value" && (reason == "unknown_frame_type" || reason == "unknown_item_kind")) return 4
+    // The items step (R4) judges the kind of an item. It also judges the frame type of an envelope, whose producer states the
+    // step: the same reason for a value of a content record or of a payload is the content step's (R11).
+    if (code == "unknown_enumeration_value" && reason == "unknown_item_kind") return 4
     // R14 produces the missing chunk of a rebuild, R16 the missing value of a term, R17 the other missing dependencies.
     if (code == "missing_dependency") return when (reason) { "chunk" -> 14; "value" -> 16; else -> 17 }
     return STEPS.getValue(code)
@@ -377,7 +382,7 @@ private fun ownFoldStep(finding: ContentFinding): Int? = if (finding.code == "la
 private val PAYLOAD_DAMAGE = setOf("decode_failed", "decoded_length", "payload_digest", "reference_target")
 
 // The payload checks that a size limit refuses; each is an `exceeds_capacity` reason.
-private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded")
+private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded", "nesting_depth")
 
 private fun spanRecord(code: String, reason: String?, position: Int, span: Span): FindingRecord = extentRecord(code, reason, position, span.offset, span.end)
 
@@ -424,7 +429,9 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
         if (frame.payload.state == PayloadState.DAMAGED && reason in PAYLOAD_DAMAGE) {
             found.add(spanRecord("damaged_frame", reason, frame.position, item))
         }
-        if (frame.payload.state == PayloadState.UNCHECKED && reason in PAYLOAD_SIZE) {
+        // The refusal that a `stored_reference` takes from its target is the target's finding (P1-40c).
+        val own = !frame.payload.inherited
+        if (own && frame.payload.state == PayloadState.UNCHECKED && reason in PAYLOAD_SIZE) {
             found.add(
                 FindingRecord(
                     FINDING_CODES.getValue("exceeds_capacity"),
@@ -437,7 +444,7 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
                 ),
             )
         }
-        if (frame.payload.state == PayloadState.UNCHECKED && reason == "unknown_codec") {
+        if (own && frame.payload.state == PayloadState.UNCHECKED && reason == "unknown_codec") {
             // The codec is the subject, and the payload check (R7) judges it.
             val codec = checkNotNull(frame.payload.codec) { "an unknown codec carries its codec" }
             found.add(

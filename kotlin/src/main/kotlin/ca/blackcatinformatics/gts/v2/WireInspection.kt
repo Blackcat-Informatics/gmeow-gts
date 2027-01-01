@@ -175,12 +175,13 @@ private fun items(
         val source = scanItems(data, firstEnd, resume, readerVersion).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
-        val budget = PayloadBudget(depthLimit = nestingLimitFor(readerVersion), readerVersion = readerVersion)
+        val budget = PayloadBudget()
         val closing = ClosingClaims(data)
         var predecessor: ByteArray? = null
         var segmentOpener: ByteArray? = null
         var segmentRegistry = 0uL
         var spans = ParitySpans()
+        var settlement = InspectedPayloads(RegistryVersions(0uL, readerVersion), 0, 0)
         var pending: ParityCandidate? = null
         var resumed: ParityCandidate? = null
         var scannedAt = -1
@@ -229,6 +230,7 @@ private fun items(
                 segmentOpener = predecessor
                 segmentRegistry = item.opener?.registry ?: 0uL
                 spans = ParitySpans()
+                settlement = InspectedPayloads(RegistryVersions(segmentRegistry, readerVersion), item.offset, item.end)
             }
             val afterLocator = if (item.kind == ItemKind.OFFSETS && (next?.event as? WireEvent.Item)?.kind == ItemKind.LOCATOR) advance() else null
             val event =
@@ -249,9 +251,12 @@ private fun items(
                 predecessor = link.effective ?: predecessor
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
-                val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type, segmentRegistry, frame.content)
+                val observed = resumption?.payload ?: budget.check(frame.payload, retainDecoded || settlement.retains(frame.type), frame.type)
+                val settled = settlement.settle(frame, item.offset, link, observed)
+                val payload = if (retainDecoded) settled else settled.copy(decoded = null)
                 spans.remember(frame, link.state, segmentRegistry > readerVersion)
-                val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
+                // A settled finding beside a problem of the envelope is the first violation by the whole of the field rules (P1 3.1).
+                val problem = payload.finding?.reason ?: event.problem ?: payload.reason?.takeIf { it == "codec_constraint" }
                 val claim =
                     frame.content.takeIf { event.frameType == 14uL && problem == null && frame.payload.contentSize.toULong() <= frameCapacity }
                         ?.readCommitClaim()

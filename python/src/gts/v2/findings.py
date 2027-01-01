@@ -273,11 +273,9 @@ _CAPACITY_STEPS = {
 def _step(code: str, reason: str | None) -> int:
     if code == "exceeds_capacity":
         return _CAPACITY_STEPS.get(str(reason), 11)
-    if code == "unknown_enumeration_value" and reason in (
-        "unknown_frame_type",
-        "unknown_item_kind",
-    ):
-        # The items step (R4) judges an envelope's frame type and an item's kind.
+    if code == "unknown_enumeration_value" and reason == "unknown_item_kind":
+        # The items step (R4) judges an item's kind. An unknown frame type of an
+        # envelope states that step where it is found.
         return 4
     if code == "missing_dependency" and reason == "chunk":
         return 11
@@ -467,7 +465,9 @@ def frame_findings(
             found.append(
                 _record("damaged_frame", reason, frame.position, offset, length)
             )
-        if frame.payload.state == "unchecked" and reason in _PAYLOAD_SIZE:
+        # A reference repeats the outcome of its target and not its finding (P1-40c).
+        own = frame.payload.state == "unchecked" and not frame.payload.inherited
+        if own and reason in _PAYLOAD_SIZE:
             found.append(
                 FindingRecord(
                     FINDING_CODES["exceeds_capacity"],
@@ -479,7 +479,7 @@ def frame_findings(
                     step=_step("exceeds_capacity", reason),
                 )
             )
-        if frame.payload.state == "unchecked" and reason == "unknown_codec":
+        if own and reason == "unknown_codec":
             # The codec is the subject, and the payload check (R7) judges it.
             codec = frame.payload.codec
             if codec is None:

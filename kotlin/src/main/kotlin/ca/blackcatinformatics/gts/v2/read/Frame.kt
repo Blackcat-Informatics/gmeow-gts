@@ -5,6 +5,8 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
+import ca.blackcatinformatics.gts.v2.cborPayloadTypes
 import java.util.Arrays
 import org.bouncycastle.crypto.digests.Blake3Digest
 import org.bouncycastle.crypto.params.Blake3Parameters
@@ -76,7 +78,7 @@ data class ReferenceStorage(val target: ULong) : Storage
 
 data class Signature(val algorithm: ULong, val keyId: ByteString, val value: ByteString)
 
-/** The payload inputs of a frame, whether or not its envelope passed validation. */
+/** The payload inputs of a frame, whether or not its envelope passed validation. `frameType` is null when it is no `uint`. */
 data class PayloadFields(
     val content: ByteString,
     val decodedLength: ULong,
@@ -84,6 +86,7 @@ data class PayloadFields(
     val storage: Storage?,
     val storedPayload: ByteString,
     val encodedSignaturesSize: Long,
+    val frameType: ULong? = null,
 )
 
 data class Frame(
@@ -112,7 +115,7 @@ data class Frame(
         decoded.size.toULong() == decodedLength && payloadDigest(decoded).contentEquals(payloadDigest.bytes)
 
     fun payloadFields(): PayloadFields =
-        PayloadFields(content, decodedLength, payloadDigest, storage, storedPayload, encodedSignaturesSize)
+        PayloadFields(content, decodedLength, payloadDigest, storage, storedPayload, encodedSignaturesSize, frameType)
 }
 
 /** Hashes with BLAKE3 in `derive_key` mode under `context`; `feed` supplies the input and `length` the output size. */
@@ -170,11 +173,11 @@ private fun registryCode(decoder: Decoder, last: ULong, newer: Boolean, known: U
 private val SHAPES = arrayOf("uu", "uu", "uu", "u", "u", "u", "d", "dm", "dumu", "duu", "num", "uu", "ud", "ud", "uuudd", "uu", "uud")
 
 /** P1 section 3.2 checks the shape here and leaves values to the part that owns the type. */
-private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
+internal fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
     if (frameType == STRING_INDEX_FRAME && known >= frameType) {
         decoder.record(6)
         decoder.uint()
-        decoder.option { decoder.uint() }
+        optionShape(decoder) { decoder.uint() }
         decoder.record(2)
         val algorithm = decoder.uint()
         decoder.byteView(if (algorithm == 1uL) DIGEST_SIZE else null)
@@ -200,8 +203,8 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
                 decoder.bytes(DIGEST_SIZE)
                 decoder.record(2)
                 decoder.record(2)
-                decoder.uint()
-                decoder.bytes(DIGEST_SIZE)
+                val algorithm = decoder.uint()
+                decoder.byteView(if (algorithm == 1uL) DIGEST_SIZE else null)
                 repeat(4) { decoder.uint() }
             }
             else -> {
@@ -239,7 +242,7 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
         when (field) {
             'u' -> decoder.uint()
             'd' -> decoder.bytes(DIGEST_SIZE)
-            'm' -> mediaTypeShape(decoder)
+            'm' -> optionShape(decoder) { decoder.text() }
             else -> {
                 decoder.record(2)
                 val algorithm = decoder.uint()
@@ -249,14 +252,15 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
     }
 }
 
-private fun mediaTypeShape(decoder: Decoder) {
+/** The shape of an `option` whose present value [value] reads. */
+private fun optionShape(decoder: Decoder, value: () -> Unit) {
     val start = decoder.offset
     val length = decoder.array()
     if (length == 0uL) throw FrameError(WireReason.WRONG_LENGTH, start)
     val tag = decoder.uint()
     if (tag == 1uL || tag == 2uL) {
         if (length != tag) throw FrameError(WireReason.WRONG_LENGTH, start)
-        if (tag == 2uL) decoder.text()
+        if (tag == 2uL) value()
     } else {
         // The content phase judges the tag. Its raw value participates in the link even when this reader does not recognize it.
         closeItems(decoder, length - 1uL)
@@ -432,6 +436,14 @@ fun frameFieldOffsets(data: WireBytes, offset: Long): List<Long> {
     return starts
 }
 
+/** The type of a frame whose envelope failed, or null when it is no deterministic `uint`. */
+internal fun rawFrameType(data: WireBytes, starts: List<Long>): ULong? =
+    try {
+        Decoder(data, starts[0], ::FrameError).uint()
+    } catch (_: FrameError) {
+        null
+    }
+
 /** Reads the payload inputs independently of earlier envelope errors; the second value is the stored check when known. */
 fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, reference: Boolean = false): Pair<PayloadFields?, Boolean?> {
     val decoded = Decoder(data, starts[4], ::FrameError)
@@ -468,6 +480,7 @@ fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, refer
             storage,
             ByteString(payload),
             starts[10] - starts[9],
+            rawFrameType(data, starts),
         )
     return Pair(fields, null)
 }
@@ -480,7 +493,10 @@ fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, refer
 fun encodePlainFrame(predecessor: ByteArray, frameType: ULong, content: List<Any?>, payload: ByteArray): ByteArray =
     encodeFrame(predecessor, frameType, content, payload).first
 
-/** Encodes a frame and returns the encoding with its identifier; `compressor` chooses compressed storage where it pays. */
+/**
+ * Encodes a frame and returns the encoding with its identifier; `compressor` chooses compressed storage where it pays. Throws
+ * [IllegalArgumentException] where the frame or its CBOR payload holds an item deeper than [NESTING_LIMIT] (P1-120).
+ */
 fun encodeFrame(
     predecessor: ByteArray,
     frameType: ULong,
@@ -489,6 +505,7 @@ fun encodeFrame(
     compressor: ZstdCompressor? = null,
 ): Pair<ByteArray, ByteArray> {
     require(frameType in 1uL..LAST_FRAME_TYPE) { "frame type must be assigned in registry version 1" }
+    require(frameType !in cborPayloadTypes || nestingRefusal(WireBytes.of(payload)) == null) { "the payload nests deeper than $NESTING_LIMIT items" }
     val fields =
         listOf(frameType, frameType < COMMIT, frameType == PARITY, content, payload.size, payloadDigest(payload))
             .map { CborOut.encode(it) }
@@ -504,6 +521,7 @@ fun encodeFrame(
     val encoded =
         byteArrayOf(0x8b.toByte(), 0x02) + fields + storage + CborOut.encode(stored ?: payload) + CborOut.encode(identifier) +
             byteArrayOf(0x80.toByte())
+    require(nestingRefusal(WireBytes.of(encoded)) == null) { "the content record nests deeper than $NESTING_LIMIT items" }
     decodeFrame(WireBytes.of(encoded))
     return Pair(encoded, identifier)
 }

@@ -115,6 +115,13 @@ export class RdfCursor {
         return Number(value);
     }
 
+    /** The tag of an option, 1 or 2. No registry version adds one, so another is malformed in every segment (P2-66). */
+    optionTag(): number {
+        const value = this.uint();
+        requireRdf(value === 1n || value === 2n, "unregistered_value");
+        return Number(value);
+    }
+
     body(major: 2 | 3): Uint8Array {
         const length = this.head(major);
         requireRdf(

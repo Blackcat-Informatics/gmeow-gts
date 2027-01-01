@@ -31,7 +31,7 @@ export function readRecord(cursor: RdfCursor, kind: Kind): RecordFields {
     if (kind === 9 || kind === 10) {
         const arity = cursor.array();
         requireRdf(arity > 0n, "wrong_length");
-        const option = cursor.code(2n);
+        const option = cursor.optionTag();
         requireRdf(arity === BigInt(option), "wrong_length");
         if (option === 2) {
             const text = cursor.body(3);

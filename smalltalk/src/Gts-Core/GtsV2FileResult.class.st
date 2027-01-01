@@ -198,22 +198,25 @@ GtsV2FileResult >> statistics: statistics matches: claimed [
 
 { #category : #private }
 GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures findings: wireFindings [
-	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read, which knows no frame type above 16; the uncommitted tail stays."
+	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read. The findings that the wire read makes whatever the fold stay: the uncommitted tail, the link (chain_break unless the frame is malformed, P1 5.1), the stored check (P8-19), and the outcome of the payload check of a frame that is not opened. A frame with a broken link has the payload state of that check. A keys frame that is not judged keeps the result of the wire read."
 	| typedPayload state resultFields kept |
 	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [
-		^ fields , { signatures. #(1). #(). wireFindings } ].
+		^ fields , { signatures. (report wireFoldStateAt: fields second) ifNil: [ #(1) ]. #(). wireFindings } ].
 	typedPayload := sealed payloadState
-		ifNil: [ #(1) ]
+		ifNil: [ (sealed frameType = 17 or: [ sealed hasEnvelopeFault or: [ sealed opaqueReason = 6 ] ]) ifTrue: [ fields sixth ] ifFalse: [ #(1) ] ]
 		ifNotNil: [ :payloadState |
 			payloadState isArray
 				ifTrue: [ { 3. payloadState second isInteger ifTrue: [ payloadState second ] ifFalse: [ 2 ] } ]
 				ifFalse: [ payloadState == #damaged ifTrue: [ #(2) ] ifFalse: [ #(1) ] ] ].
 	state := (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ].
-	kept := wireFindings select: [ :finding | finding first = 17 or: [ finding first = 46 ] ].
+	kept := wireFindings select: [ :finding |
+		(#(12 14 17 46) includes: finding first) or: [
+			(finding first = 11 and: [ sealed opaqueReason ~= 2 ]) or: [
+				(#(13 20) includes: finding first) and: [ typedPayload first ~= 1 ] ] ] ].
 	resultFields := fields copy.
 	resultFields at: 6 put: typedPayload.
 	^ resultFields , { signatures. state. sealed rebuilds asArray.
-		(report orderedSealed: kept , sealed typedFindings asArray) }
+		(report orderedSealed: sealed with: kept) }
 ]
 
 { #category : #private }

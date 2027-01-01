@@ -222,7 +222,7 @@ func decodeRecords(content, payload []byte, newer, suppression bool) ([]recordEn
 	if failure := header.done(); failure != nil {
 		return nil, failure
 	}
-	d := &recordsDecoder{foldCursor: newFoldCursor(payload), newer: newer}
+	d := &recordsDecoder{foldCursor: newPayloadCursor(payload), newer: newer}
 	count := d.list()
 	entries := make([]recordEntry, 0, min(count, rdfDecodeBatch))
 	for index := uint64(0); index < count && d.reason == ""; index++ {

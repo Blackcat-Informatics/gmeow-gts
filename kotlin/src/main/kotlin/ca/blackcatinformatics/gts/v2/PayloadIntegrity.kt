@@ -13,48 +13,37 @@ internal data class PayloadObservation(
     val reason: String? = null,
     val count: ULong? = null,
     val decoded: CborField? = null,
-    /** The typed failure of a CBOR payload that stands before a nesting refusal; the payload stays `verified` (P1 section 6.3a). */
+    /**
+     * The typed failure of a CBOR payload that stands before a nesting refusal, whose payload stays `verified` (P1 section
+     * 6.3a), or the fault of an envelope beside which the refusal stands.
+     */
     val finding: TypedFailure? = null,
+    /** The decoded CBOR payload that holds an item deeper than the nesting limit, until [InspectedPayloads] settles it. */
+    val refused: CborField? = null,
 )
 
-/**
- * What a payload check needs besides the bytes: whether to retain them, whether the reader bounds nesting for this frame, the
- * type of the frame and the registry version of its segment.
- */
-private class PayloadCheck(
-    val retainDecoded: Boolean,
-    val bounded: Boolean,
-    val frameType: ULong?,
-    val registry: ULong,
-    val content: CborField?,
-    val reader: ULong,
-)
+/** What a payload check needs besides the bytes: whether to retain them and whether they are a CBOR root. */
+private class PayloadCheck(val retainDecoded: Boolean, val root: Boolean)
 
 internal val frameCapacity = 1uL shl 26
 
-/** The frame types whose decoded payload is a CBOR root (P1 section 6.3a); chunk, blob and external payloads are not. */
-internal val cborPayloadTypes: Set<ULong> = setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 7uL, 10uL, 11uL, 13uL, 15uL, 21uL)
+/**
+ * The frame types whose decoded payload is a CBOR root (P1 section 6.3a). The payload of a chunk, blob, external value,
+ * commit, parity, sealed or state page frame is not CBOR.
+ */
+internal val cborPayloadTypes: Set<ULong> =
+    setOf(1uL, 2uL, 3uL, 4uL, 5uL, 6uL, 7uL, 10uL, 11uL, 13uL, 15uL, 17uL, 19uL, 20uL, 21uL, 22uL, 24uL, 25uL, 26uL)
 
 /**
- * Charges frames to the read capacity and checks their payloads. With a [depthLimit] the decoded payload of a frame of a
- * CBOR payload type is measured as a root once its digest is verified; an item deeper than the limit leaves the payload
- * `unchecked` with the reason `nesting_depth` and the count [NESTING_REFUSED_DEPTH].
+ * Charges frames to the read capacity and checks their payloads. The decoded payload of a frame of a CBOR payload type is
+ * measured as a root once its digest is verified. An item deeper than the nesting limit leaves the payload `unchecked` with
+ * the reason `nesting_depth` and the count [NESTING_REFUSED_DEPTH], provisionally: [InspectedPayloads] settles it.
  */
-internal class PayloadBudget(
-    private val readCapacity: ULong = 1uL shl 36,
-    private val depthLimit: Int? = null,
-    private val readerVersion: ULong = 1uL,
-) {
+internal class PayloadBudget(private val readCapacity: ULong = 1uL shl 36) {
     private var total = 0uL
     private var exhausted = false
 
-    fun check(
-        payload: FramePayload,
-        retainDecoded: Boolean = false,
-        frameType: ULong? = null,
-        registry: ULong = 1uL,
-        content: CborField? = null,
-    ): PayloadObservation {
+    fun check(payload: FramePayload, retainDecoded: Boolean = false, frameType: ULong? = null): PayloadObservation {
         val length = payload.length ?: return damaged()
         val digest = payload.digest ?: return damaged()
         val storage = payload.storage ?: return damaged()
@@ -63,8 +52,7 @@ internal class PayloadBudget(
         val start = stored.head().end
         val size = stored.end - start
         admit(payload, length, size)?.let { return it }
-        val bounded = depthLimit != null && frameType != null && frameType in cborPayloadTypes
-        val check = PayloadCheck(retainDecoded, bounded, frameType, registry, content, readerVersion)
+        val check = PayloadCheck(retainDecoded, frameType != null && frameType in cborPayloadTypes)
         return when {
             storage.tag == 1uL -> {
                 if (size.toULong() != length) damaged("decoded_length")
@@ -94,34 +82,12 @@ internal class PayloadBudget(
 
 private fun damaged(reason: String? = null) = PayloadObservation(PayloadState.DAMAGED, reason)
 
-/**
- * The decoded payload of a frame of a CBOR payload type is measured as a root once its digest is verified, at every registry
- * version. When it holds an item deeper than the nesting limit, a typed failure of its grammar at an offset before that
- * item stands: the payload stays `verified` and the frame is judged malformed, with no depth refusal (P1 section 6.3a).
- * Otherwise a reader that bounds nesting leaves the payload `unchecked` with the reason `nesting_depth`, and a reader that
- * does not leaves it `verified`. A payload with no item that deep is not judged here.
- */
 private fun checkDigest(digest: CborField, decoded: CborField, check: PayloadCheck): PayloadObservation {
     if (!digest.matchesBytes(payloadDigest(decoded.data, decoded.start, decoded.end))) return damaged("payload_digest")
-    val retained = decoded.takeIf { check.retainDecoded }
-    val frameType = check.frameType?.takeIf { it in cborPayloadTypes }
-    val refusal = frameType?.let { depthRefusal(decoded.data, decoded.start, decoded.end) }
-    // The typed walk reads no byte at or after the refused item.
-    val failure =
-        if (frameType != null && refusal != null) {
-            firstTypedFailure(
-                frameType,
-                CborField(decoded.data, decoded.start, refusal),
-                RegistryVersions(check.registry, check.reader),
-                check.content,
-            )
-        } else {
-            null
-        }
-    if (refusal != null && failure == null && check.bounded) {
-        return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong())
+    if (check.root && depthRefusal(decoded.data, decoded.start, decoded.end) != null) {
+        return PayloadObservation(PayloadState.UNCHECKED, "nesting_depth", NESTING_REFUSED_DEPTH.toULong(), refused = decoded)
     }
-    return PayloadObservation(PayloadState.VERIFIED, decoded = retained, finding = failure)
+    return PayloadObservation(PayloadState.VERIFIED, decoded = decoded.takeIf { check.retainDecoded })
 }
 
 private fun checkZstd(digest: CborField, stored: CborField, start: Int, length: Int, check: PayloadCheck): PayloadObservation {

@@ -195,6 +195,13 @@ pub(super) fn decode_attachment<'a>(
     attachment.attach(bytes, 0)
 }
 
+/// Check the content record of a chunk, blob, recipe or value frame alone, without its payload.
+pub(super) fn check_content(kind: u64, content: &[u8]) -> Result<(), HeaderError> {
+    let mut fields = Decoder::new(content, 0);
+    Fields::read(&mut fields, kind)?;
+    fields.end()
+}
+
 /// The declaration of an `external` frame (P4 3): the blob it names, without bytes.
 pub(super) struct External {
     /// The `algorithm` of the `qualified_name`.

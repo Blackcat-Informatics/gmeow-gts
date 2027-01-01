@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FramePayload,
 	#superclass : #Object,
-	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault' ],
+	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault', 'judgesStoredBytes' ],
 	#category : #'Gts-Core'
 }
 
@@ -57,6 +57,12 @@ GtsV2FramePayload >> codecCode [
 	^ storage ifNotNil: [ storage codecCode ]
 ]
 
+{ #category : #initialization }
+GtsV2FramePayload >> judgesStoredBytes: aBoolean [
+	"Whether the payload check takes the stored bytes and no codec, whatever the storage field holds, as for a sealed frame (P8 7.2, step 1)."
+	judgesStoredBytes := aBoolean
+]
+
 { #category : #validation }
 GtsV2FramePayload >> checkWith: budget retainDecoded: retain [
 	^ self checkWith: budget retainDecoded: retain nestingTyped: nil
@@ -72,8 +78,9 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 	"A stored_reference (P1 3.1a) takes the decoded bytes of its target from the lookup block, which answers the payload result of the ordinary position it is given, or nil where no position is eligible; without a lookup the reference is unresolved. A nil typed block applies no nesting bound. Otherwise the decoded bytes are a CBOR root: once the digest
 	holds, the typed grammar runs over the bytes in order. The block takes the decoded bytes and the
 	one-based position of the first item deeper than the bound, and answers the reason of a typed failure
-	that the bytes before that position decide, or nil. That failure stands, without a depth refusal;
-	otherwise the payload is unchecked for the reason nesting_depth."
+	that the bytes before that position decide, #closed for a grammar that always fails there, or nil. That failure stands, without a depth refusal;
+	otherwise the payload is unchecked for the reason nesting_depth. Either outcome keeps the bytes, from which
+	the content phase settles it with the final link, the running term count and the state of the fold."
 	| storedSize refusal computed keep |
 	(decodedLength isNil or: [ digest isNil or: [ storage isNil or: [ bodyStart isNil or: [ referenceFault = true ] ] ] ])
 		ifTrue: [ ^ self damaged: nil ].
@@ -82,7 +89,7 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 	refusal ifNotNil: [ ^ refusal ].
 	keep := retain or: [ typed notNil ].
 	storage isReference ifTrue: [ ^ self checkReference: lookup retaining: retain nestingTyped: typed ].
-	storage tag = 1 ifTrue: [
+	(storage tag = 1 or: [ judgesStoredBytes = true ]) ifTrue: [
 		storedSize = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
 		computed := stored deriveWith: 'gts2 payload' prefix: #[] from: bodyStart to: stored end.
 		^ self resultForDigest: computed nestingTyped: typed retaining: retain decoded: [
@@ -94,12 +101,20 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 { #category : #validation }
 GtsV2FramePayload >> checkReference: lookup retaining: retain nestingTyped: typed [
 	"P1-40c, steps 1 to 3: only the verified bytes of a direct target stand; the length and the digest are then judged over them as for a plain payload."
-	| target decoded |
+	| target |
 	target := lookup ifNotNil: [ lookup value: storage target ].
 	(target isNil or: [ target state = #damaged ]) ifTrue: [ ^ self damaged: 'reference_target' ].
+	(typed notNil and: [ target deepBytes notNil ]) ifTrue: [
+		^ (GtsV2PayloadResult state: #unchecked reason: nil count: nil)
+			follow: target resuming: [ self checkReferenced: target deepBytes retaining: retain nestingTyped: typed ];
+			yourself ].
 	target state = #unchecked ifTrue: [
 		^ (GtsV2PayloadResult state: #unchecked reason: target reason count: target count) markInherited ].
-	decoded := target decoded.
+	^ self checkReferenced: target decoded retaining: retain nestingTyped: typed
+]
+
+{ #category : #validation }
+GtsV2FramePayload >> checkReferenced: decoded retaining: retain nestingTyped: typed [
 	decoded size = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
 	^ self
 		resultForDigest: (GtsBlake3 deriveWith: 'gts2 payload' prefix: #[] bytes: decoded from: 1 to: decoded size + 1)
@@ -139,8 +154,8 @@ GtsV2FramePayload >> resultForDigest: computed nestingTyped: typed retaining: re
 	refusal ifNotNil: [
 		failure := typed value: bytes value: refusal.
 		^ failure
-			ifNil: [ GtsV2PayloadResult state: #unchecked reason: 'nesting_depth' count: GtsV2CborWalker nestingLimit + 1 ]
-			ifNotNil: [ (GtsV2PayloadResult state: #verified reason: nil count: nil) typedFailure: failure ] ].
+			ifNil: [ (GtsV2PayloadResult state: #unchecked reason: nil count: nil) refuseDepth; deepBytes: bytes; yourself ]
+			ifNotNil: [ (GtsV2PayloadResult state: #verified reason: nil count: nil) failTyped: (failure == #closed ifFalse: [ failure ]); deepBytes: bytes; yourself ] ].
 	^ (GtsV2PayloadResult state: #verified reason: nil count: nil) keepDecoded: (retain ifTrue: [ bytes ])
 ]
 

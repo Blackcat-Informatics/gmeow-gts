@@ -3,30 +3,43 @@
 Class {
 	#name : #GtsV2PayloadGrammar,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'registry', 'reader' ],
+	#instVars : [ 'cursor', 'registry', 'reader', 'afterStop' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #decoding }
 GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+	"As firstFailureOfType:content:bytes:refusedAt:registry:reader:base: for a terms frame that states its own id base."
+	^ self firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader base: nil
+]
+
+{ #category : #decoding }
+GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader base: base [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
-	11) or index (15 or 21) payload over the bytes before the one-based position, or nil when the walk reaches no
-	failure or stops at a code of a later registry version. The registry is that of the segment that holds
+	11), index (15 or 21) or string index (25) payload over the bytes before the one-based position, or nil when the walk reaches no
+	failure. A code of a later registry version signals a GtsV2UnknownContentCode. The registry is that of the segment that holds
 	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
 	P1 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
-	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
-	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
+	does for the payload. The base is the count of the terms before the frame, or nil when it is not known.
+	The walk has no side effect. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
-	^ [ self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader.
-		nil ]
-		on: GtsV2UnknownContentCode
-		do: [ :unknown | nil ]
+	self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader base: base.
+	^ nil
+]
+
+{ #category : #decoding }
+GtsV2PayloadGrammar class >> firstFailureOfIndexAfterStop: structural bytes: bytes refusedAt: position registry: registry reader: reader [
+	"As firstFailureOfType:content:bytes:refusedAt:registry:reader: for an index that stands after the end of the fold, where a frame type or a graph tag of a later version is read past (P2-62, P5 4.3)."
+	(self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; readPastLaterCodes; yourself)
+		indexStructural: structural.
+	^ nil
 ]
 
 { #category : #private }
-GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
+GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader base: base [
 	| grammar |
-	type = 1 ifTrue: [ self checkTermsContent: content ].
+	type = 1 ifTrue: [ self checkTermsContent: content base: base newer: registry > reader ].
+	type = 25 ifTrue: [ GtsV2StringIndexStore new bindingOf: content newer: registry > reader ].
 	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
 	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
@@ -36,17 +49,17 @@ GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refuse
 ]
 
 { #category : #private }
-GtsV2PayloadGrammar class >> checkTermsContent: content [
-	"The content record of a terms frame stands apart from the running term count, which only the content
-	stage holds: the base is the frame's own."
-	| base problem |
-	base := [ (content fields: 4) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ].
-	problem := (GtsV2TermsContent read: content expecting: base newer: true) problem.
+GtsV2PayloadGrammar class >> checkTermsContent: content base: base newer: newer [
+	| expected problem |
+	expected := base ifNil: [ [ (content fields: 4) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ] ].
+	problem := (GtsV2TermsContent read: content expecting: expected newer: newer) problem.
+	problem == #unsupported_critical ifTrue: [ ^ GtsV2UnknownContentCode signal ].
 	problem ifNotNil: [ GtsV2EnvelopeError signal: problem asString ]
 ]
 
 { #category : #private }
 GtsV2PayloadGrammar class >> checkEntriesContent: content type: type [
+	"The count of a recipe is at least 2 and that of a value at least 1 (P4)."
 	| fields |
 	fields := content fields: (type = 10 ifTrue: [ 4 ] ifFalse: [ 3 ]).
 	GtsV2RdfColumns body: fields next size: 32.
@@ -55,7 +68,7 @@ GtsV2PayloadGrammar class >> checkEntriesContent: content type: type [
 		| media |
 		media := fields next.
 		media optionUpTo: media end do: [ :text | GtsV2RdfColumns text: text ] ].
-	fields next uint
+	fields next uint < (type = 10 ifTrue: [ 2 ] ifFalse: [ 1 ]) ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ]
 ]
 
 { #category : #initialization }
@@ -73,6 +86,11 @@ GtsV2PayloadGrammar >> reader: version [
 	reader := version
 ]
 
+{ #category : #initialization }
+GtsV2PayloadGrammar >> readPastLaterCodes [
+	afterStop := true
+]
+
 { #category : #private }
 GtsV2PayloadGrammar >> fail: reason [
 	^ GtsV2EnvelopeError signal: reason
@@ -87,15 +105,17 @@ GtsV2PayloadGrammar >> code: last [
 { #category : #private }
 GtsV2PayloadGrammar >> code: last introduced: introduced [
 	"A content code from 1 to last, where the block answers the registry version that registers a larger code
-	or 0 when none does."
+	or 0 when none does. After the end of the fold a code of a later version is answered as written."
 	| code |
 	code := cursor readHead: 0.
 	(code < 1 or: [ code > last ]) ifTrue: [
-		GtsV2UnknownContentCode
+		[ GtsV2UnknownContentCode
 			signalCode: code
 			segment: registry
 			reader: reader
-			introduced: (introduced value: code) ].
+			introduced: (introduced value: code) ]
+			on: GtsV2UnknownContentCode
+			do: [ :unknown | afterStop == true ifFalse: [ unknown pass ] ] ].
 	^ code
 ]
 
@@ -129,11 +149,12 @@ GtsV2PayloadGrammar >> forms [
 
 { #category : #private }
 GtsV2PayloadGrammar >> graph [
-	"The optional graph name of a row run or a directory entry."
+	"The optional graph name of a row run or a directory entry. A tag above 2 is answered only after the end of the fold; its fields are read past as closed items."
 	| size tag |
 	size := cursor readHead: 4.
 	size = 0 ifTrue: [ self fail: 'wrong_length' ].
 	tag := self code: 2.
+	tag > 2 ifTrue: [ ^ size - 1 timesRepeat: [ cursor readClosedItem ] ].
 	size = tag ifFalse: [ self fail: 'wrong_length' ].
 	tag = 2 ifTrue: [ cursor readHead: 0 ]
 ]
@@ -176,7 +197,8 @@ GtsV2PayloadGrammar >> block [
 
 { #category : #private }
 GtsV2PayloadGrammar >> value [
-	| size kind seconds |
+	"Reads one typed value and answers { its kind. its place in the order of the kind, a pair }, the place being nil for a byte string."
+	| size kind seconds fraction |
 	size := cursor readHead: 4.
 	size = 0 ifTrue: [ self fail: 'wrong_length' ].
 	kind := self code: 5.
@@ -187,15 +209,17 @@ GtsV2PayloadGrammar >> value [
 		cursor readHead: 7.
 		(cursor offset = (start + 1) and: [ (cursor bytes at: start) between: 244 and: 245 ])
 			ifFalse: [ self fail: 'wrong_type' ].
-		^ self ].
-	kind = 2 ifTrue: [ ^ cursor readHead: 0 ].
-	kind = 3 ifTrue: [ ^ cursor readInteger ].
+		^ { kind. { (cursor bytes at: start) - 244. 0 } } ].
+	kind = 2 ifTrue: [ ^ { kind. { cursor readHead: 0. 0 } } ].
+	kind = 3 ifTrue: [ ^ { kind. { cursor readInteger. 0 } } ].
 	kind = 4 ifTrue: [
 		seconds := cursor readInteger.
 		(seconds between: -62135596800 and: 253402300799) ifFalse: [ self fail: 'out_of_range' ].
-		(cursor readHead: 0) > 999999999 ifTrue: [ self fail: 'out_of_range' ].
-		^ self ].
-	self bytes
+		fraction := cursor readHead: 0.
+		fraction > 999999999 ifTrue: [ self fail: 'out_of_range' ].
+		^ { kind. { seconds. fraction } } ].
+	self bytes.
+	^ { kind. nil }
 ]
 
 { #category : #walking }

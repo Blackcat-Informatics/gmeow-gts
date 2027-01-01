@@ -5,6 +5,7 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.RegistryVersions
 import java.math.BigInteger
 
 /** The per-segment reading of whole-input content: commits, signatures and the frames the fold takes. */
@@ -150,10 +151,11 @@ internal fun checkSnapshotPayload(decoded: WireBytes) {
     if (decoder.offset != decoded.size) decoder.fail(WireReason.WRONG_LENGTH, decoder.offset)
 }
 
-/** Whether the capacity refused the payload of a frame. */
-fun payloadRefused(frame: WireFrame): Boolean =
-    frame.payload.state == PayloadState.UNCHECKED &&
-        (frame.payload.reason == PayloadReason.STORED_SIZE || frame.payload.reason == PayloadReason.DECODED_SIZE || frame.payload.reason == PayloadReason.TOTAL_DECODED)
+/** Whether a limit of the reader refused the payload of a frame. */
+fun payloadRefused(frame: WireFrame): Boolean = frame.payload.state == PayloadState.UNCHECKED && frame.payload.reason in PAYLOAD_LIMITS
+
+/** The payload checks that a limit of the reader refuses; each is an `exceeds_capacity` reason. */
+internal val PAYLOAD_LIMITS = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED, PayloadReason.NESTING_DEPTH)
 
 /** The registry version 3 types that give `not_content` and stay in the prefix of a graph state when admitted. */
 private val versionThreeNotContent = setOf(CERTIFICATION_FRAME, SUMMARY_FRAME, STATE_PAGE_FRAME, EXECUTABLE_FRAME)
@@ -236,20 +238,25 @@ class SegmentScan(
 }
 
 /** Reads the graph, record and blob frames of a segment, with the state that decides which stay opaque (P2, P7). */
-fun readSegmentContent(scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opened: OpenedSegment): SegmentContent =
-    SegmentReader(scan, formed, lastCommit, opened).read()
+internal fun readSegmentContent(scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opening: SegmentOpening?): SegmentContent =
+    SegmentReader(scan, formed, lastCommit, opening).read { _, _, admit -> admit() }
 
+/**
+ * Reads the content of a segment where [reach] runs at each frame before the fold takes it. `reach` receives the index of the
+ * frame, the frame and its admission, which settles its payload and opens a sealed frame, and calls that at most once.
+ */
 internal fun readForwardSegment(
-    scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opened: OpenedSegment,
-    beforeFrame: (Int, WireFrame, Boolean) -> Unit,
-): SegmentContent = SegmentReader(scan, formed, lastCommit, opened).read(beforeFrame)
+    scan: SegmentScan, formed: FormedBudget, lastCommit: Int, opening: SegmentOpening?,
+    reach: (Int, WireFrame, () -> Unit) -> Unit,
+): SegmentContent = SegmentReader(scan, formed, lastCommit, opening).read(reach)
 
 private class SegmentReader(
     private val scan: SegmentScan,
     formed: FormedBudget,
     private val lastCommit: Int,
-    private val opened: OpenedSegment,
+    private val opening: SegmentOpening?,
 ) {
+    private val opened = opening?.result ?: OpenedSegment()
     private val segment = scan.segment
     private val ordinal = scan.ordinal
     private val findings = scan.findings
@@ -261,6 +268,7 @@ private class SegmentReader(
     private val registry: ULong = minOf(headerRegistry, scan.readerRegistry)
     private val identifier: ByteString = checkNotNull(segment.opener.identifier)
     private val graph = GraphContent(formed, later)
+    private val judge = PayloadJudge(RegistryVersions(headerRegistry, scan.readerRegistry), graph)
     private val content = SegmentContent()
     private val strings = if (registry >= 3uL) StringIndexStore(ordinal) else null
     private val summaryClaims = if (registry >= 3uL) SummaryStore(ordinal) else null
@@ -283,12 +291,53 @@ private class SegmentReader(
         applies.getOrPut(position) { LinkedHashSet() }.add(reason)
     }
 
-    fun read(beforeFrame: ((Int, WireFrame, Boolean) -> Unit)? = null): SegmentContent {
+    /** Settles the payload of a frame that the fold reaches, and opens it when it is sealed (P8 7.2). */
+    private fun admit(at: Int, listed: WireFrame) {
+        settle(listed)
+        opening?.frame(at, listed, stopped)
+        val inner = opened.inner[listed.position] ?: return
+        settle(inner)
+        if (inner.payload.state == PayloadState.UNCHECKED) opening?.refuseDepth(listed.position)
+    }
+
+    /**
+     * Decides a provisional depth refusal of a frame after every frame before it (P1 6.3a, SHALLOW FINDINGS). A payload whose
+     * refusal does not stand is verified, and the fold judges it as any other. A `stored_reference` follows its settled target
+     * and is then judged by its own content rules (P1-40c).
+     */
+    private fun settle(frame: WireFrame) {
+        if (frame.payload.refused == null) return
+        if (frame.payload.inherited) frame.finishPayload()
+        val payload = frame.payload
+        val refused = payload.refused ?: return
+        frame.payload =
+            if (payload.inherited || refusalStands(frame, refused.view)) {
+                payload.copy(refused = null)
+            } else {
+                PayloadCheck(PayloadState.VERIFIED, payload.storedMatches, decoded = refused)
+            }
+    }
+
+    private fun refusalStands(frame: WireFrame, decoded: WireBytes): Boolean {
+        val envelope = frame.envelope
+        if (envelope !is Frame || frame.link.state == LinkState.BROKEN || (stopped && !frame.index)) return true
+        val content = envelope.content.view
+        if (summaryClaims != null && envelope.frameType == SUMMARY_FRAME) {
+            try {
+                summaryClaims.interval(content)
+            } catch (_: ContentError) {
+                return false
+            }
+        }
+        return !judge.failsBeforeRefusal(JudgedFrame(envelope.frameType, content, envelope.decodedLength), decoded, stopped)
+    }
+
+    fun read(reach: (Int, WireFrame, () -> Unit) -> Unit): SegmentContent {
         if (sealedSegment && segment.opener.header?.canonical != null) {
             findings.add(ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination"))
         }
         for ((at, listed) in segment.frames.withIndex()) {
-            beforeFrame?.invoke(at, listed, stopped)
+            reach(at, listed) { admit(at, listed) }
             // An opened sealed frame is folded as its inner frame at its position (P8 6.7).
             frame(opened.inner[listed.position] ?: listed)
             observeOrdinary(listed)
@@ -330,7 +379,11 @@ private class SegmentReader(
             return
         }
         if (registry >= 2uL && kind == KEYS_FRAME) {
-            if (position in opened.appliedKeys) content.opaquePositions.remove(position) else mark(position, OpaqueReason.MALFORMED)
+            if (position in opened.appliedKeys) {
+                content.opaquePositions.remove(position)
+            } else if (position in opened.malformedKeys) {
+                mark(position, OpaqueReason.MALFORMED)
+            }
             return
         }
         if (registry >= 2uL && kind == SEALED_FRAME) {
@@ -427,7 +480,7 @@ private class SegmentReader(
         if (decoded == null) return
         val index =
             try {
-                checkIndexPayload(decoded, headerRegistry, later, stopped, frame.frameType == STRUCTURAL_INDEX)
+                checkIndexPayload(decoded, headerRegistry, scan.readerRegistry, stopped, frame.frameType == STRUCTURAL_INDEX)
             } catch (error: WireError) {
                 recordContentError(error, ordinal, position, findings)
                 mark(position, errorReason(error))
@@ -475,8 +528,9 @@ private class SegmentReader(
         try {
             when (kind) {
                 CERTIFICATION_FRAME -> {
-                    val headerOffset = certificationHeaderOffset(scan.data, segment, position)
-                    checkCertificationPayload(decoded.view, headerOffset)
+                    val opener = segment.items[0]
+                    checkCertificationPlacement(scan.data, opener.offset, opener.end, segment.items[position].offset)
+                    checkCertificationPayload(decoded.view, opener.offset)
                     checkCertificationClosing(segment, position)
                 }
                 SUMMARY_FRAME -> admitSummary(frame, envelope, decoded)
@@ -518,8 +572,13 @@ private class SegmentReader(
             // which keeps it opaque when it is refused.
             content.opaquePositions.remove(position)
         }
-        val reason = opened.reasons[position]
-        if (reason != null) mark(position, OpaqueReason.valueOf(reason.name))
+        val reason = opened.reasons[position] ?: return
+        mark(position, OpaqueReason.valueOf(reason.name))
+        // An inner type that only a later version holds is critical (P8-33), so the fold of the segment stops.
+        if (reason == SealedReason.UNSUPPORTED_CRITICAL) {
+            findings.add(ContentFinding(ordinal, position, "unsupported_critical", step = SEALED_FINDING_STEP))
+            stopFold(position)
+        }
     }
 
     private fun unknownType(frame: WireFrame) {
@@ -529,17 +588,23 @@ private class SegmentReader(
         // has another fault: the frame is malformed (P2-57).
         val held = checkNotNull(frame.frameType) <= lastFrameType(scan.readerRegistry)
         if (frame.envelope !is Frame && (!later || held)) return
+        // The refusal of a type that the reader holds is the finding of the frame (P2-58).
+        if (held && frame.payload.reason == PayloadReason.NESTING_DEPTH) return
         if (critical == true) {
             findings.add(ContentFinding(ordinal, position, "unsupported_critical", step = 4))
             mark(position, OpaqueReason.UNSUPPORTED_CRITICAL)
-            stopped = true
-            if (stoppedAt == null) stoppedAt = position
+            stopFold(position)
         } else {
             mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
             if (critical == false) {
-                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type", step = 4))
             }
         }
+    }
+
+    private fun stopFold(position: Int) {
+        stopped = true
+        if (stoppedAt == null) stoppedAt = position
     }
 
     private fun graphFrame(frame: WireFrame, kind: Int, previousCutoff: ULong, decoded: WireBytes?) {
@@ -629,9 +694,14 @@ private class SegmentReader(
             } else if (payloadRefused(frame)) {
                 found.add(OpaqueReason.EXCEEDS_CAPACITY)
             }
-            reasons[position] =
-                OpaqueReason.entries.firstOrNull { it in found }
-                    ?: throw IllegalArgumentException("opaque frame at position $position gives no P2 reason")
+            val reason = OpaqueReason.entries.firstOrNull { it in found }
+            if (reason != null) {
+                reasons[position] = reason
+            } else {
+                // `chain_break` is a reason of an ordinary frame alone, so a transparent frame with a broken link has none (P7 1.3).
+                check(frame.transparent && frame.link.state == LinkState.BROKEN) { "opaque frame at position $position gives no P2 reason" }
+                content.opaquePositions.remove(position)
+            }
         }
         return reasons
     }

@@ -47,13 +47,23 @@ class GraphContent(private val budget: FormedBudget, private val newer: Boolean 
     }
 
     /** A terms frame can only start at the next ID; beyond the uint range no wire value matches it. */
-    private fun decodeTermsFrame(content: WireBytes, decoded: WireBytes): DecodedTerms {
-        if (nextId <= UINT_LIMIT) return decodeTerms(content, decoded, nextId.toLong().toULong(), budget, newer)
+    private fun decodeTermsFrame(content: WireBytes, decoded: WireBytes, formed: FormedBudget): DecodedTerms {
+        if (nextId <= UINT_LIMIT) return decodeTerms(content, decoded, nextId.toLong().toULong(), formed, newer)
         val record = Decoder(content, 0) { reason, offset -> ContentError(reason, offset) }
         record.record(4)
         val offset = record.offset
         record.uint()
         throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+    }
+
+    /** Judges a frame at the next term ID without a change to the state of the segment or to the formed total. */
+    internal fun check(frameType: Int, content: WireBytes, payload: WireBytes) {
+        if (frameType == 1) decodeTermsFrame(content, payload, FormedBudget(UINT_MAX)) else decodeRows(frameType, content, payload, RowOptions(newer))
+    }
+
+    /** Advances the next term ID past a terms frame that is not decoded. */
+    internal fun pass(content: WireBytes) {
+        reserve(content)
     }
 
     /**
@@ -73,7 +83,7 @@ class GraphContent(private val budget: FormedBudget, private val newer: Boolean 
                 if (rows.order == RowOrder.CANONICAL) previousRows[frameType] = rows.rows.last()
                 return GraphFrame(rows)
             }
-            terms = decodeTermsFrame(content, decoded)
+            terms = decodeTermsFrame(content, decoded, budget)
         } catch (error: ContentError) {
             return GraphFrame(if (frameType == 1) reserve(content) else null, error)
         } catch (error: UnknownContentCode) {

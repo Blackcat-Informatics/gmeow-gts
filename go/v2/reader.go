@@ -152,6 +152,7 @@ type WireResult struct {
 	// Refused is the input error that ended this invocation before framing.
 	Refused    error
 	trusted    map[Digest]bool
+	registry   uint64 // The registry version of the reader.
 	Dispatch   Dispatch
 	Grammar    Grammar
 	Generation uint64
@@ -207,6 +208,8 @@ func ReadWith(ctx context.Context, data []byte, capacity ReadCapacity, inputs Re
 //
 // ReadWire reports a first generation input for the legacy reader to process.
 // It verifies eligible ordinary signatures under the cryptographic credit.
+// A payload refused for nesting_depth can still have a typed failure that stands
+// before the refusal. ReadWhole, WholeRDFProjection and InspectWire decide that.
 // The caller must keep the held key list and its public key bytes unchanged
 // until the read returns.
 func ReadWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireResult {
@@ -220,7 +223,9 @@ func ReadWireContext(ctx context.Context, data []byte, capacity ReadCapacity, ke
 }
 
 // InspectWire performs the same wire checks as ReadWire and releases each
-// decoded payload after verification. Its result carries the payload statuses
+// decoded payload after verification. It settles each refusal for nesting_depth: a
+// frame with a typed failure that stands before the refusal has a verified payload
+// and that failure as its Malformed. Its result carries the payload statuses
 // and encoded frame content, which borrows the input buffer.
 func InspectWire(data []byte, capacity ReadCapacity, keys ...HeldKey) WireInspection {
 	return InspectWireContext(context.Background(), data, capacity, keys...)
@@ -246,7 +251,7 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	}
 	payloads := payloadBudget{capacity: capacity, marks: inputs.Marks}
 	result := walkWire(data, &payloads, retainPayload, &work)
-	result.data, result.trusted = data, admitted.trusted
+	result.data, result.trusted, result.registry = data, admitted.trusted, capacity.RegistryVersion
 	if work.stopped != nil {
 		return WireResult{Stopped: work.stopped, Spent: work.spent}
 	}
@@ -275,6 +280,11 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	}
 	if !work.boundary() {
 		return WireResult{Stopped: work.stopped, Spent: work.spent}
+	}
+	if !retainPayload {
+		for i := range result.Segments {
+			result.Segments[i].settleInspected(capacity.RegistryVersion)
+		}
 	}
 	result.Spent = work.spent
 	return result
@@ -641,10 +651,17 @@ func (s *Segment) checkLinks(walk *itemWalk, fields *frameFields, reader uint64)
 func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPayload bool) {
 	f.Payload = budget.check(f, s)
 	if s.Opener.Registry >= 3 && budget.capacity.RegistryVersion >= 3 && !f.Transparent && f.EffectiveID != nil {
-		s.noteOrdinary(&f.Frame, f.Payload.Decoded)
+		decoded := f.Payload.Decoded
+		if f.depth != nil {
+			decoded = f.depth.decoded
+		}
+		s.noteOrdinary(&f.Frame, decoded)
 	}
 	if !retainPayload {
 		f.Payload.Decoded = nil
+		if f.depth != nil {
+			f.depth.release(f)
+		}
 	}
 	f.contentWithinCapacity = f.contentSize <= budget.capacity.StoredBytesPerFrame
 	if !f.Transparent && f.EffectiveID != nil && f.signaturesSize <= budget.capacity.StoredBytesPerFrame {

@@ -61,9 +61,25 @@ func (o *sealedOpening) record(s *Segment, i int, out sealedFrameOutcome) {
 		o.payloads[i] = *out.payload
 	}
 	if out.finding.Code != 0 {
-		s.reportSealed(i, out.finding, out.finding.Code != FindingUnknownEnumerationValue)
+		s.Items[i].Frame.Findings = append(s.Items[i].Frame.Findings, out.findingAt(s.Items[i], i))
 	}
 }
+
+// findingAt is the finding of the outcome at the outer frame, which is item at position.
+func (out sealedFrameOutcome) findingAt(item Item, position int) Finding {
+	found := out.finding
+	found.Position = uintPointer(uint64(position))
+	switch found.Code {
+	case FindingUnsupportedCritical:
+		// The finding names the type of the outer envelope (P8 6.6, P8-33).
+		found.Subject = &Subject{Kind: SubjectFrameType, Value: sealedType}
+	case FindingUnknownEnumerationValue:
+	default:
+		found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
+	}
+	return found
+}
+
 func (s *Segment) reportSealed(i int, f Finding, location bool) {
 	item := s.Items[i]
 	f.Position = uintPointer(uint64(i))

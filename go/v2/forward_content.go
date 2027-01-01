@@ -44,6 +44,8 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 type decidedContent struct {
 	indexRoot    *Digest
 	firstSealing bool
+	// sealedClaim is true for the first sealing of a segment whose header claims a canonical form.
+	sealedClaim  bool
 	arrivals     []ArrivalItem
 	sealing      bool
 	content      *segmentContent
@@ -63,6 +65,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	opened := newSealedOpening()
 	if r.crypto.table != nil && (wire.Type == keysType || wire.Type == sealedType) {
 		out.firstSealing = !fold.sealedSegment
+		out.sealedClaim = out.firstSealing && fold.segment.Opener.Canonical != 0
 		fold.sealedSegment = true
 	}
 	var previous int
@@ -76,6 +79,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	if err != nil {
 		return decidedContent{}, err
 	}
+	sealed = fold.settleSealed(sealed)
 	out.sealed = sealed
 	if index, ok := sealedKeyIndex(item); ok && r.crypto.table != nil {
 		if out.resolution != nil && out.resolution.Status == KeyNotHeld {
@@ -105,12 +109,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 		opened.reasons[position] = sealed.reason
 	}
 	if sealed.finding.Code != 0 {
-		found := sealed.finding
-		found.Position = uintPointer(uint64(position))
-		if found.Code != FindingUnknownEnumerationValue {
-			found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
-		}
-		out.sealFindings = append(out.sealFindings, stepFinding{found, sealedFindingStep})
+		out.sealFindings = append(out.sealFindings, stepFinding{sealed.findingAt(item, position), sealedFindingStep})
 	}
 	fold.out, fold.findings, fold.opened = out.content, &out.findings, opened
 	err = fold.foldDecided(frameAt{position: position, frame: wire})

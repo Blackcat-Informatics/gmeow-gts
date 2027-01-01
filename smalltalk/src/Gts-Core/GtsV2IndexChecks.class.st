@@ -3,21 +3,22 @@
 Class {
 	#name : #GtsV2IndexChecks,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'lastType', 'segment', 'reader' ],
+	#instVars : [ 'cursor', 'lastType', 'segment', 'reader', 'afterStop' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #validation }
-GtsV2IndexChecks class >> check: frame bytes: bytes segment: segment reader: reader head: head range: range runs: expectedRuns packs: packs graphs: graphs [
-	"The reasons of the claims of an index payload of a segment of registry version segment that disagree with the covered frames, for a reader that implements registry version reader (P5 4.3)."
-	^ self new check: frame bytes: bytes segment: segment reader: reader head: head range: range runs: expectedRuns packs: packs graphs: graphs
+GtsV2IndexChecks class >> check: frame bytes: bytes segment: segment reader: reader afterStop: afterStop head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+	"The reasons of the claims of an index payload of a segment of registry version segment that disagree with the covered frames, for a reader that implements registry version reader (P5 4.3). The flag afterStop tells that the fold ended before the index."
+	^ self new check: frame bytes: bytes segment: segment reader: reader afterStop: afterStop head: head range: range runs: expectedRuns packs: packs graphs: graphs
 ]
 
 { #category : #validation }
-GtsV2IndexChecks >> check: frame bytes: bytes segment: segmentVersion reader: readerVersion head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+GtsV2IndexChecks >> check: frame bytes: bytes segment: segmentVersion reader: readerVersion afterStop: aBoolean head: head range: range runs: expectedRuns packs: packs graphs: graphs [
 	| header frameCount claimedHead typeRunsMatch graphDirectoryMatches rootStart membersMatch failures |
 	segment := segmentVersion.
 	reader := readerVersion.
+	afterStop := aBoolean.
 	lastType := GtsV2UnknownContentCode lastFrameTypeFor: (segment min: reader).
 	header := frame content fields: 2.
 	frameCount := header next uint.
@@ -73,8 +74,7 @@ GtsV2IndexChecks >> matchesGraphDirectory: graphs [
 	1 to: count do: [ :index |
 		| graph ranges rangeCount |
 		cursor requireArray: 2.
-		graph := -1.
-		cursor readOptionDo: [ graph := cursor readHead: 0 ].
+		graph := self readGraph.
 		rangeCount := cursor readHead: 4.
 		(matches and: [ (expected at: index) = graph ])
 			ifTrue: [
@@ -90,6 +90,21 @@ GtsV2IndexChecks >> matchesGraphDirectory: graphs [
 			length := cursor readHead: 0.
 			matches ifTrue: [ matches := (ranges at: rangeIndex) = { type. position. row. length } ] ] ].
 	^ matches
+]
+
+{ #category : #private }
+GtsV2IndexChecks >> readGraph [
+	"The term id of a graph name, -1 for the default graph, or nil for a tag of a later version, which equals no graph. Such a tag is read past with its fields only after the end of the fold (P2-62, P5 4.3)."
+	| size tag |
+	size := cursor readHead: 4.
+	size = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag := cursor readHead: 0.
+	(afterStop and: [ tag > 2 and: [ segment > reader ] ]) ifTrue: [
+		size - 1 timesRepeat: [ cursor readClosedItem ].
+		^ nil ].
+	(tag between: 1 and: 2) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	tag = size ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	^ tag = 1 ifTrue: [ -1 ] ifFalse: [ cursor readHead: 0 ]
 ]
 
 { #category : #private }

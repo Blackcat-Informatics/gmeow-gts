@@ -152,7 +152,13 @@ fun checkStringIndexContent(content: WireBytes): StringIndexContent {
     val reader = Decoder(content, 0, ::ContentError)
     reader.record(6)
     val position = reader.uint()
-    val member = reader.option { reader.uint() }
+    val start = reader.offset
+    val size = reader.array()
+    if (size == 0uL) reader.fail(WireReason.WRONG_LENGTH, start)
+    // A later version may add an option tag (P2-62), so the tag is judged as a code.
+    val tag = contentCode(reader, 2uL, newer = true)
+    if (size != tag) reader.fail(WireReason.WRONG_LENGTH, start)
+    val member = if (tag == 2uL) reader.uint() else null
     reader.record(2)
     val algorithm = contentCode(reader, BLAKE3_256, newer = true)
     val digest = ByteString(reader.bytes(32))

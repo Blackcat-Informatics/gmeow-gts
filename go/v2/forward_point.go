@@ -21,7 +21,7 @@ type StreamPoint struct {
 // counters. The uncommitted-tail finding can move or disappear at a later
 // boundary, so it travels separately from the permanent findings of the frame.
 type forwardFrameDelta struct {
-	firstSealing                       bool
+	firstSealing, sealedClaim          bool
 	unfoldedSuppress, unopenedSealed   bool
 	unauthenticatedSuppress            uint64
 	integrity                          IntegrityState
@@ -38,7 +38,7 @@ type forwardFrameDelta struct {
 	end                                FileEnd
 }
 
-func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Digest]bool) forwardFrameDelta {
+func (p *forwardProgress) describe(h frameHandover, segment int, reader uint64, trusted map[Digest]bool) forwardFrameDelta {
 	wire := h.frame.item.Frame
 	pos := h.frame.position
 	inner := wire
@@ -88,7 +88,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 	frame := FrameResult{
 		Position: uint64(pos), Offset: uint64(h.frame.item.Offset), Length: uint64(h.frame.item.End - h.frame.item.Offset),
 		FrameType: h.frame.item.frameType(), Link: linkState(wire.Link), Payload: payloadRecord(payload), Stored: storedState(wire.StoredMatches),
-		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, wire.Type, wireFindings, h.checks.sealFindings, contentNotes),
+		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, wire.Type, reader, wireFindings, h.checks.sealFindings, contentNotes),
 	}
 	for _, entry := range content.blobs {
 		b := entry.content
@@ -115,7 +115,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 		}
 	}
 	_, foldedRecord := content.foldedRecords[pos]
-	return forwardFrameDelta{firstSealing: h.checks.firstSealing, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
+	return forwardFrameDelta{firstSealing: h.checks.firstSealing, sealedClaim: h.checks.sealedClaim, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
 		integrity: integrity, unfoldedSuppress: wire.Type == suppressType && !foldedRecord, unopenedSealed: h.checks.sealing && wire.Type == sealedType && fold.Tag == FoldTagOpaque,
 		unauthenticatedSuppress: p.eligible.suppress - p.authenticated.suppress, resolution: h.checks.resolution, resolutionAt: h.checks.resolutionAt,
 		tailStart: p.commits.tailStart, tailCount: p.commits.tailCount, anchored: p.anchored, committed: p.commits.committed,
@@ -129,6 +129,8 @@ type forwardResults struct {
 	result        ReadResult
 	listing       []ArrivalItem
 	tailPosition  int
+	// openerLength is the length of the first item of the current segment.
+	openerLength uint64
 	// ordered is true while the findings of the current segment are in the order
 	// of their steps.
 	ordered bool
@@ -164,7 +166,7 @@ func (r *forwardResults) placeProfile(note profileNote) {
 			return old.Code == FindingProfileViolation && old.Subject != nil && f.Subject != nil && *old.Subject.Check == *f.Subject.Check
 		})
 	}
-	frame.Findings = mergeFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
+	frame.Findings = insertFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
 }
 
 func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults {
@@ -189,7 +191,7 @@ func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults 
 func (r *forwardResults) begin(s SegmentResult) {
 	r.result.File.Segments = append(r.result.File.Segments, s)
 	r.result.File.End = EndNoCommit
-	r.tailPosition, r.ordered = -1, false
+	r.tailPosition, r.ordered, r.openerLength = -1, false, s.Length
 	r.priorSuppress = r.result.File.Visible.UnauthenticatedSuppress
 }
 
@@ -222,8 +224,8 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		})
 	}
 	if delta.firstSealing {
-		if s.Canonical.Claimed {
-			r.noteSegment(s, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
+		if delta.sealedClaim {
+			r.noteSegment(s, at(FindingMalformedValue, ReasonForbiddenCombination, 0, int(s.Offset), int(s.Offset+r.openerLength), 11))
 			s.Integrity = IntegrityDamaged
 		}
 		for i := range s.Frames {
@@ -239,8 +241,12 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 				file.LeftOut++
 			}
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
-			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
-			index.Findings = mergeFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
+			// The index has the one malformed_value of P8-28 (P1-36), and its payload is not judged.
+			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool {
+				return f.Code == FindingIndexClaimFailed || f.Code == FindingMalformedValue ||
+					f.Code == FindingUnknownEnumerationValue && f.Reason == ReasonUnknownFrameType
+			})
+			index.Findings = insertFindings([]stepFinding{at(FindingMalformedValue, ReasonForbiddenCombination, int(index.Position), int(index.Offset), int(index.Offset+index.Length), 11)}, index.Findings)
 			s.Integrity = IntegrityDamaged
 		}
 	}
@@ -258,7 +264,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	if delta.tailCount != 0 {
 		at, _ := locate(uint64(delta.tailStart))
 		finding := Finding{Code: FindingUncommittedTail, Position: uintPointer(uint64(delta.tailStart)), Count: uintPointer(delta.tailCount)}
-		s.Frames[at].Findings = mergeFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
+		s.Frames[at].Findings = insertFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
 		r.tailPosition = delta.tailStart
 	}
 	if frame.Fold.Tag == FoldTagOpaque {
@@ -269,7 +275,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		if found {
 			target := &s.Frames[at]
 			target.Findings = slices.DeleteFunc(slices.Clone(target.Findings), func(f Finding) bool { return f.Code == FindingSegmentKeyMissing })
-			target.Findings = mergeFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
+			target.Findings = insertFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
 		}
 	}
 	r.listing = append(r.listing, delta.arrivals...)

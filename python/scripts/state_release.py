@@ -149,7 +149,11 @@ class _Segment:
             [1],
             payload,
         ]
-        plain = _pad(cbor2.dumps(inner))
+        self.seal_encoded(cbor2.dumps(inner))
+
+    def seal_encoded(self, inner: bytes) -> None:
+        """Seal the encoded inner record as the next frame."""
+        plain = _pad(inner)
         ad = cbor2.dumps([self.opener, self.key.key_id, self.context, 0, self.ordinal])
         verifier = hmac.digest(self._commit, ad + plain, "sha256")
         sealed = AESGCMSIV(self._aead).encrypt(verifier[:12], plain, ad)

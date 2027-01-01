@@ -87,6 +87,17 @@ fn labels(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
     Ok(())
 }
 
+/// The definition pin of a state page. Its algorithm is a code of the registry, judged as the one
+/// of any qualified name is, before the digest whose length the algorithm fixes.
+fn page_pin(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
+    cursor.record(2)?;
+    cursor.record(2)?;
+    cursor.code(1)?;
+    cursor.fixed::<32>()?;
+    cursor.uint()?;
+    Ok(())
+}
+
 /// A list of parameter records with distinct names (P12-9).
 fn parameters(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
     let mut names = HashSet::new();
@@ -164,6 +175,46 @@ fn descriptor(payload: &[u8]) -> Result<(), HeaderError> {
     cursor.end()
 }
 
+/// The failure of the descriptor of an `executable` (P12-9) that the bytes before `cutoff`, the
+/// first too-deep item of `payload`, decide (P1 6.3a, "Shallow findings"). The size ceiling is
+/// judged on the whole payload, whose length is known.
+pub(super) fn shallow_descriptor_failure(payload: &[u8], cutoff: usize) -> Option<HeaderError> {
+    if payload.len() > DESCRIPTOR_LIMIT {
+        return descriptor(payload).err();
+    }
+    descriptor(&payload[..cutoff])
+        .err()
+        .filter(|failure| failure.offset < cutoff)
+}
+
+/// The revision of an `executable`, the one value of its content record `[revision]` (P12-4):
+/// `out_of_range` outside the supported range, and `unregistered_value` above it in a segment of a
+/// later registry version than the reader's (`newer`).
+///
+/// # Errors
+///
+/// Returns that reason, or the failure of the record itself.
+pub(super) fn check_executable_revision(content: &[u8], newer: bool) -> Result<(), HeaderError> {
+    let mut cursor = Decoder::new(content, 0);
+    cursor.record(1)?;
+    revision(&mut cursor, LAST_EXECUTABLE_REVISION, newer)
+}
+
+/// Read a revision from 1 to `last`.
+fn revision(cursor: &mut Decoder<'_>, last: u64, newer: bool) -> Result<(), HeaderError> {
+    let unregistered = cursor.error(MalformedReason::UnregisteredValue);
+    let refused = cursor.error(MalformedReason::OutOfRange);
+    let revision = cursor.uint()?;
+    if revision == 0 || revision > last {
+        return Err(if newer && revision > last {
+            unregistered
+        } else {
+            refused
+        });
+    }
+    Ok(())
+}
+
 /// The `R11` checks of a `state_page` or an `executable` whose envelope has passed `R4` (P12-4):
 /// the revision first, then for a page the release, definition pin, bank, coordinate and slot
 /// length against the decoded length, and for an executable the descriptor. `newer` is whether the
@@ -189,21 +240,12 @@ pub(super) fn check(
     } else {
         LAST_PAGE_REVISION
     };
-    let unregistered = cursor.error(MalformedReason::UnregisteredValue);
-    let refused = cursor.error(MalformedReason::OutOfRange);
-    let revision = cursor.uint()?;
-    if revision == 0 || revision > last {
-        return Err(if newer && revision > last {
-            unregistered
-        } else {
-            refused
-        });
-    }
+    revision(&mut cursor, last, newer)?;
     if executable {
         return descriptor(payload);
     }
     cursor.fixed::<32>()?;
-    pin(&mut cursor)?;
+    page_pin(&mut cursor)?;
     let bounded = |cursor: &mut Decoder<'_>, least: u64, greatest: u64| {
         let refused = cursor.error(MalformedReason::OutOfRange);
         let value = cursor.uint()?;
