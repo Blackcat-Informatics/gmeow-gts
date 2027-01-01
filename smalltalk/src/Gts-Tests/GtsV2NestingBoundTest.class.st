@@ -307,23 +307,50 @@ GtsV2NestingBoundTest >> testATypedFailureBeforeTheRefusalPointStands [
 ]
 
 { #category : #tests }
-GtsV2NestingBoundTest >> testALaterTypeIsReadPastInAnIndexAfterAStop [
-	"P5 4.3 and P1 6.3a: after the end of the fold a type of a later version in an index is read past, so the empty graph directory entry before the item at depth 1025 stands as wrong_length."
-	| start deep unknownType |
-	"One type run of type code 99, then a graph directory of one entry without a field."
-	start := #[129 130 24 99 1 129 128].
+GtsV2NestingBoundTest >> testALaterCodeIsReadPastInAnIndexAfterAStop [
+	"P2-62, P5 4.3 and P1 6.3a: after the end of the fold a type or a graph tag of a later version in an index is read past with the fields of the tag, so the empty graph directory entry before the item at depth 1025 stands as wrong_length. An item at that depth in a field of the tag is refused."
+	| deep unknownType laterType laterGraph deepField refused |
 	deep := self chain: 1023.
+	"One type run of type code 99, then a graph directory of one entry without a field."
+	laterType := #[129 130 24 99 1 129 128], deep.
+	"No type run, then a graph directory of an entry whose graph has tag 3 and an entry without a field."
+	laterGraph := #[128 130 130 130 3 0 128 128], deep.
+	"The same with a second field of the tag, which holds the deep item."
+	deepField := #[128 130 130 131 3 0], (self chain: 1020), #[128 128 128].
+	refused := { { self depth }. 3. 5 }.
 	unknownType := self frame: (self frame: 30 content: #[128] payload: #[128]) with: { #critical -> true }.
 	{ unknownType. self stop } doWithIndex: [ :stop :number |
 		{
-			{ 15. #[134], start, deep, #[128 128 128] }.
-			{ 21. #[132], start, deep, #[128] }
-		} do: [ :row |
+			{ 15. #[134], laterType, #[128 128 128]. self malformed: 5 }.
+			{ 21. #[132], laterType, #[128]. self malformed: 5 }.
+			{ 15. #[134], laterGraph, #[128 128 128]. self malformed: 5 }.
+			{ 21. #[132], laterGraph, #[128]. self malformed: 5 }.
+			{ 15. #[134], deepField, #[128 128 128]. refused }.
+			{ 21. #[132], deepField, #[128]. refused }
+		} doWithIndex: [ :row :case |
 			self
 				assert: (self segment: 4 frames: { stop. self frame: row first content: #[130 1], self zero payload: row second })
 				at: 2
-				gives: (self malformed: 5)
-				label: 'index ', row first printString, ' after stop ', number printString ] ]
+				gives: row third
+				label: 'index case ', case printString, ' after stop ', number printString ] ]
+]
+
+{ #category : #tests }
+GtsV2NestingBoundTest >> testTheClaimsOfAnIndexWithALaterGraphTagAreComparedAfterAStop [
+	"P2-62 and P5 4.3: after the end of the fold an index whose graph directory has a graph tag of a later version is not malformed, and its claims are compared. The fields of the tag are read past. Under the access forward the directory is not compared (P7 R19), so the whole read alone is asserted."
+	| claims statistics |
+	claims := { #(#(18 17) #(18 18) #(18 22)). 1. 5 }.
+	statistics := #[132 0 0 0 128].
+	{
+		{ 15. #[134 128 129 130 130 3 0 128], statistics, self zero, #[129 1 128] }.
+		{ 21. #[132 128 129 130 130 3 0 128], self zero, #[128] }.
+		{ 21. #[132 128 129 130 131 3 129 0 65 0 128], self zero, #[128] }
+	} doWithIndex: [ :row :number |
+		| data found |
+		data := self segment: 4 frames: { self stop. self frame: row first content: #[130 1], self zero payload: row second }.
+		found := self outcomeOf: (((self read: data reader: 3 access: 'whole' limits: #()) at: 17) at: 2).
+		self assert: found = claims
+			description: 'claims ', number printString, ': ', found printString, ' expected ', claims printString ]
 ]
 
 { #category : #tests }

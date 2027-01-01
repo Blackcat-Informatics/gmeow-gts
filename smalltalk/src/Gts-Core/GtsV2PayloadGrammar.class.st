@@ -29,8 +29,8 @@ GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: by
 
 { #category : #decoding }
 GtsV2PayloadGrammar class >> firstFailureOfIndexAfterStop: structural bytes: bytes refusedAt: position registry: registry reader: reader [
-	"As firstFailureOfType:content:bytes:refusedAt:registry:reader: for an index that stands after the end of the fold, where a type of a later version is read past (P5 4.3)."
-	(self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; readPastLaterTypes; yourself)
+	"As firstFailureOfType:content:bytes:refusedAt:registry:reader: for an index that stands after the end of the fold, where a frame type or a graph tag of a later version is read past (P2-62, P5 4.3)."
+	(self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; readPastLaterCodes; yourself)
 		indexStructural: structural.
 	^ nil
 ]
@@ -87,7 +87,7 @@ GtsV2PayloadGrammar >> reader: version [
 ]
 
 { #category : #initialization }
-GtsV2PayloadGrammar >> readPastLaterTypes [
+GtsV2PayloadGrammar >> readPastLaterCodes [
 	afterStop := true
 ]
 
@@ -105,15 +105,17 @@ GtsV2PayloadGrammar >> code: last [
 { #category : #private }
 GtsV2PayloadGrammar >> code: last introduced: introduced [
 	"A content code from 1 to last, where the block answers the registry version that registers a larger code
-	or 0 when none does."
+	or 0 when none does. After the end of the fold a code of a later version is answered as written."
 	| code |
 	code := cursor readHead: 0.
 	(code < 1 or: [ code > last ]) ifTrue: [
-		GtsV2UnknownContentCode
+		[ GtsV2UnknownContentCode
 			signalCode: code
 			segment: registry
 			reader: reader
-			introduced: (introduced value: code) ].
+			introduced: (introduced value: code) ]
+			on: GtsV2UnknownContentCode
+			do: [ :unknown | afterStop == true ifFalse: [ unknown pass ] ] ].
 	^ code
 ]
 
@@ -122,9 +124,7 @@ GtsV2PayloadGrammar >> frameType [
 	| version last |
 	version := registry min: reader.
 	last := GtsV2UnknownContentCode lastFrameTypeFor: version.
-	^ [ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ] ]
-		on: GtsV2UnknownContentCode
-		do: [ :unknown | afterStop == true ifTrue: [ nil ] ifFalse: [ unknown pass ] ]
+	^ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
 ]
 
 { #category : #private }
@@ -149,11 +149,12 @@ GtsV2PayloadGrammar >> forms [
 
 { #category : #private }
 GtsV2PayloadGrammar >> graph [
-	"The optional graph name of a row run or a directory entry."
+	"The optional graph name of a row run or a directory entry. A tag above 2 is answered only after the end of the fold; its fields are read past as closed items."
 	| size tag |
 	size := cursor readHead: 4.
 	size = 0 ifTrue: [ self fail: 'wrong_length' ].
 	tag := self code: 2.
+	tag > 2 ifTrue: [ ^ size - 1 timesRepeat: [ cursor readClosedItem ] ].
 	size = tag ifFalse: [ self fail: 'wrong_length' ].
 	tag = 2 ifTrue: [ cursor readHead: 0 ]
 ]

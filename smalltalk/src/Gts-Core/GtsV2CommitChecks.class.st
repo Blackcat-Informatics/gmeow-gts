@@ -176,7 +176,7 @@ GtsV2CommitChecks >> expectedTypeRuns [
 { #category : #validating }
 GtsV2CommitChecks >> checkIndex: event findingsDo: aBlock [
 	| reasons |
-	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader
+	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader afterStop: foldStopped
 			head: head range: range runs: self expectedTypeRuns packs: packs graphs: graphs ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |
