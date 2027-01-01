@@ -166,6 +166,33 @@ function indexBytes(
     };
 }
 
+/**
+ * Whether the payload of the index `frame`, in a segment of registry version `registry`, fails
+ * before its first item deeper than the nesting limit when the fold has stopped before it. A later
+ * code is then read past (P5 4.3). The wire read knows only the stop of a clear frame, and the
+ * content phase knows every other one.
+ */
+export function indexFailsAfterStop(
+    frame: PrefixFrame,
+    registry: bigint,
+    reader: bigint,
+): boolean {
+    const version = reader < registry ? reader : registry;
+    const bytes = indexBytes(frame, version);
+    if (bytes === undefined) return false;
+    const read = readIndexPayload(
+        bytes.payload,
+        { newer: registry > reader, version, reader, stopped: true },
+        [],
+        frame.frameType === STRUCTURAL_INDEX,
+    );
+    return (
+        !read.ok &&
+        read.kind === "malformed" &&
+        (bytes.refusedAt === undefined || read.error.offset < bytes.refusedAt)
+    );
+}
+
 function lastWhere(
     frames: readonly PrefixFrame[],
     holds: (frame: PrefixFrame) => boolean,

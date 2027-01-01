@@ -33,6 +33,7 @@ import {
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented, unknownType } from "./v2_scope.js";
 import type { HeaderError } from "./v2_decoder.js";
+import { indexFailsAfterStop } from "./v2_prefix.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import {
     compareSummary,
@@ -2794,9 +2795,15 @@ function settleDepth(
     const state = payload.state;
     if (state.kind === "unchecked" && state.refusal.kind === "nesting_depth") {
         // The rules of the content record that only the fold can judge come before the payload.
-        // The check of an index records a failure only where it stands before the refused item.
+        // The check of an index records a failure only where it stands before the refused item. An
+        // unknown inner type stops the fold only once its sealed frame is opened (P8-33), so in a
+        // segment with such frames the payload of an index after the stop is read again.
+        const version = context.segmentRegistry ?? 0n;
         const fails =
             indexFailure(segment, frame) !== undefined ||
+            (stopped &&
+                isSealedSegment(segment, context.registry, version) &&
+                indexFailsAfterStop(frame, version, context.registry)) ||
             (!stopped &&
                 (frame.frameType === TERMS_FRAME
                     ? idBaseDiffers(content, dictionary.reserved)

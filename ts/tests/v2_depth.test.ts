@@ -1007,7 +1007,8 @@ test("an index in a segment with a keys or sealed frame is refused whatever its 
 test("an index in a segment with a keys or sealed frame is refused for depth only without an earlier failure", () => {
     const pack = sealedFrame(4, 1, inner(2, QUADS, ONE_QUAD));
     const deep = chain(1023);
-    // After a stop code 99 is read past. The directory entry without a field fails before the deep
+    const newer = sealedFrame(4, 1, inner(23, QUADS, ONE_QUAD));
+    // After a stop code 99 is read past, whatever ended the fold (P5 4.3; P8-33). The directory entry without a field fails before the deep
     // item. The fields of a graph name of the later tag 9 are read past, so no failure stands
     // before a deep item in them.
     const failing = `81821863018180${deep}`;
@@ -1031,8 +1032,16 @@ test("an index in a segment with a keys or sealed frame is refused for depth onl
             both,
         ],
     ] as const) {
-        const data = segment(4, [KEYS, pack, UNKNOWN, closing]);
-        check(label, data, 3, want);
+        for (const [ended, before, outcome] of [
+            ["clear type", [KEYS, pack, UNKNOWN], want],
+            ["inner type", [KEYS, newer], want],
+            ["value", [KEYS, pack, STOP], want],
+            // A fold that goes on judges code 99 as an unknown value, which is no failure.
+            ["nothing", [KEYS, pack], both],
+        ] as const) {
+            const data = segment(4, [...before, closing]);
+            check(`${label}, ended by ${ended}`, data, before.length, outcome);
+        }
     }
 });
 
