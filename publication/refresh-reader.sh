@@ -15,13 +15,16 @@ mkdir "$out"
 cp -a --reflink=auto "$prior"/{data,index,notes,observations.tsv,reader.wasm,LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$out/"
 (
     cd "$out"
-    printf '%s  %s\n' "$digest" "$prior/SHA256SUMS" | sha256sum --check
+    inventory=$(mktemp)
+    trap 'rm -f "$inventory"' EXIT
+    cp "$prior/SHA256SUMS" "$inventory"
+    printf '%s  %s\n' "$digest" "$inventory" | sha256sum --check
     if [[ -n $(find . ! -type d ! -type f -print -quit) ]]; then
         echo "Expected only regular publication files" >&2
         exit 1
     fi
     find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum |
-        diff -u <(grep -E '^[0-9a-f]{64}  ((data|index|notes)/|observations\.tsv$|reader\.wasm$|LICENSE$|THIRD-PARTY-NOTICES\.md$|UNICODE-LICENSE\.txt$)' "$prior/SHA256SUMS") -
+        diff -u <(grep -E '^[0-9a-f]{64}  ((data|index|notes)/|observations\.tsv$|reader\.wasm$|LICENSE$|THIRD-PARTY-NOTICES\.md$|UNICODE-LICENSE\.txt$)' "$inventory") -
 )
 node publication/reader.mjs "$web" "$out"
 bash publication/seal.sh "$out"
