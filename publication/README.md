@@ -16,7 +16,7 @@ Use the Linux x86-64 publisher built from isotrip commit
 identifies its executable, WebAssembly module and notices.
 
 Set `WEB` to the [Isotrip web reader](https://github.com/Blackcat-Informatics/isotrip/tree/main/blood/web)
-directory at Git tree `28e2a60d592beb47bc436ab4b4313deb845a2e2e`.
+directory at Git tree `aeac5284aecfb9f55dfa1b80c73d5f94b9712702`.
 The [reader inventory](reader.sha256) pins the entry template, styles and
 modules independently of the native publisher. The build combines the
 [reader settings](reader.json) with the data, index and observation roots.
@@ -50,3 +50,38 @@ Keep the identifier stable. Increase the publication revision when the
 contents change. The [observations](observations.tsv) bind to the resulting
 directory digest at build time. Review each target, attribution and evidence
 digest before signing. Local reading notes stay outside this collection.
+
+## Refresh only the web reader
+
+Use this path for interface changes when the existing publication, WebAssembly
+interface, notices, index and observations stay unchanged. Use the full build
+above when any of those inputs change. Start from the repository root.
+Set `ISOTRIP` to the Isotrip checkout and `REV` to the reviewed commit.
+Set `PRIOR` to the installed signed distribution and `PIN` to its inventory
+digest from the host's reviewed pin.
+
+```sh
+set -euo pipefail
+work=$(mktemp -d "$PWD/.stage/web-reader.XXXXXXXX")
+mkdir "$work/web"
+git -C "$ISOTRIP" archive "$REV:blood/web" | tar -x -C "$work/web"
+git -C "$ISOTRIP" rev-parse "$REV:blood/web"
+(cd "$work/web" && sha256sum index.html style.css explorer.mjs rights.mjs host.mjs reader.mjs worker.mjs) > "$work/reader.sha256"
+diff -u publication/reader.sha256 "$work/reader.sha256" || test "$?" = 1
+```
+
+Review the changed assets and the module imports. Update the web tree above.
+Check any new required assets against the publisher profile. Keep the
+inventory complete. Run the following in the same shell.
+
+```sh
+cp "$work/reader.sha256" publication/reader.sha256
+bash publication/refresh-reader.sh "$work/web" "$PRIOR" "$PIN" "$work/distribution"
+printf 'Distribution %s\n' "$work/distribution"
+```
+
+The refresh checks the selected assets and compares every reused file against
+the trusted inventory. It runs full publication verification and signs a fresh
+distribution. Record the printed SHA-256 of `SHA256SUMS` separately. Deliver
+the reviewed reader inventory and tree together. Give the host the distribution
+and verified digest. Keep the previous distribution through qualification.
