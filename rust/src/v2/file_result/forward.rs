@@ -24,7 +24,7 @@ use crate::v2::{
         last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, SUMMARY,
     },
     framing::CBOR_PAYLOAD_TYPES,
-    index::IndexOutcome,
+    index::{fails_after_stop, IndexOutcome},
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{FlagFields, LinkState, PayloadDamage, PayloadRefusal, PayloadState},
@@ -93,14 +93,26 @@ pub(super) fn is_sealed_segment(segment: &WireSegment<'_>, reader: u64) -> bool 
             .any(|frame| matches!(frame.frame_type, Some(KEYS | SEALED)))
 }
 
-/// Whether the check of the index `frame` recorded a failure of its payload. The check records one
-/// only where it stands before an item deeper than the nesting bound, and it knows whether a frame
-/// of an unknown critical type stopped the fold, which decides how a later code reads (P5 4.3).
-fn index_fails(segment: &WireSegment<'_>, frame: &WireFrame<'_>) -> bool {
-    segment.indexes.iter().any(|check| {
+/// Whether the payload of the index `frame` fails before its first item deeper than the nesting
+/// bound. The check of the wire read records such a failure, and of the stops of the fold it knows
+/// that of a clear frame of an unknown critical type. An unknown inner type stops the fold only once
+/// its sealed frame is opened (P8-33), so in a segment with such frames the payload of an index after
+/// the stop is read again. The index itself is refused there whatever it claims (P8-28).
+fn index_fails(
+    segment: &WireSegment<'_>,
+    frame: &WireFrame<'_>,
+    reader: u64,
+    stopped: bool,
+) -> bool {
+    let recorded = segment.indexes.iter().any(|check| {
         check.position == frame.position
             && matches!(check.outcome, IndexOutcome::MalformedPayload(_))
-    })
+    });
+    recorded
+        || stopped
+            && is_sealed_segment(segment, reader)
+            && matches!(segment.opener.state(), (registry, Some(opener))
+                if fails_after_stop(frame, registry, reader, &opener))
 }
 
 /// Whether the flags of the `keys` frame `frame` refuse it (P8-6).
@@ -512,7 +524,8 @@ impl Context {
             // The wire read refuses a frame whose content no rule of a part judges.
             PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)) => true,
             PayloadState::Deep { .. } => {
-                !index_fails(segment, judged) && (self.stopped || !self.content_fails(judged))
+                !index_fails(segment, judged, reader, self.stopped)
+                    && (self.stopped || !self.content_fails(judged))
             }
             // After the fold of the segment stopped, no rule of a part judges a frame, except those
             // of an index.

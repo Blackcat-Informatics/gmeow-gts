@@ -1356,6 +1356,8 @@ fn indexes_of_a_sealed_segment_after_the_end_of_the_fold() {
     let (zero, deep) = (digest(0), chain(1023));
     let h0 = blake3::derive_key("gts2 header", &header(4));
     let pack = sealed_frame(&h0, 1, &inner(2, QUADS, ONE_QUAD));
+    let newer = sealed_frame(&h0, 1, &inner(23, QUADS, ONE_QUAD));
+    // After a stop code 99 is read past, whatever ended the fold (P5 4.3; P8-33).
     // The directory entry without a field fails before the deep item. The fields of a graph name of
     // the later tag 9 are read past, so no failure stands before a deep item in them.
     let failing = format!("81821863018180{deep}");
@@ -1369,8 +1371,21 @@ fn indexes_of_a_sealed_segment_after_the_end_of_the_fold() {
         ("deep structural", 21, format!("84{deep_name}8080"), &both),
     ] {
         let index = frame(kind, &format!("8201{zero}"), &payload);
-        let data = segment(4, &[keys(), pack.clone(), unknown_type(), index]);
-        check(label, &data, 3, 3, want);
+        for (ended, before, want) in [
+            (
+                "clear type",
+                vec![keys(), pack.clone(), unknown_type()],
+                want,
+            ),
+            ("inner type", vec![keys(), newer.clone()], want),
+            ("value", vec![keys(), pack.clone(), stop()], want),
+            // A fold that goes on judges code 99 as an unknown value, which is no failure.
+            ("nothing", vec![keys(), pack.clone()], &both),
+        ] {
+            let at = before.len();
+            let data = segment(4, &[before, vec![index.clone()]].concat());
+            check(&format!("{label}, ended by {ended}"), &data, 3, at, want);
+        }
     }
 }
 
