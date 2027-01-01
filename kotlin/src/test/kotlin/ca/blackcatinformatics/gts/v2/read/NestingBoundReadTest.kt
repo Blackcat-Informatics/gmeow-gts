@@ -200,6 +200,18 @@ class NestingBoundReadTest {
         check("terms after a failed frame", terms, 1, FOLDED)
     }
 
+    @Test
+    fun aCountOfItemsAboveTheIntegerRangeEndsNoSnapshotBody() {
+        // The body announces 2^64 - 1 items and its first item announces two more, so the count of open items passes 2^64.
+        val body = "82019b" + "ff".repeat(8) + "82"
+        // Each item before the one at depth 1025 agrees with the grammar, so no typed failure stands before the refusal.
+        val deep = segment(3, Clear(19, "80", body + chain(1021)))
+        check("deep body", deep, 0, refused())
+        assertEquals(listOf<List<Any?>>(listOf("unchecked", true, null)), inspected(deep), "deep body, inspection")
+        // The same body without an item too deep ends before the items that it announces.
+        check("torn body", segment(3, Clear(19, "80", body)), 0, malformed("wrong_length"))
+    }
+
     private class Failure(val version: Int, val kind: Int, val content: String, val payload: String, val reason: String)
 
     @Test
