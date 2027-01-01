@@ -979,3 +979,77 @@ test("no key is admitted and no frame opened after a critical frame of an unknow
     const late = segment(4, [UNKNOWN, KEYS, pack(2)]);
     check("keys and sealed", late, 2, STOPPED, 3, offered);
 });
+
+test("an index in a segment with a keys or sealed frame is refused whatever its codes", () => {
+    // The type run names type 30, which no version holds (P8-28).
+    const index = frame(
+        15,
+        `8201${ZERO}`,
+        `868182181e01808400000080${ZERO}810180`,
+    );
+    const structural = frame(21, `8201${ZERO}`, `848182181e0180${ZERO}80`);
+    const wrongKeys = { ...KEYS, critical: true };
+    for (const [version, reader, closing] of [
+        [4, 3, index],
+        [4, 3, structural],
+        [3, 2, index],
+        [4, 2, index],
+    ] as const) {
+        const pack = sealedFrame(version, 1, inner(2, QUADS, ONE_QUAD));
+        for (const before of [[KEYS], [KEYS, pack], [wrongKeys]]) {
+            const label = `version ${version}, reader ${reader}, ${before.length} before`;
+            const data = segment(version, [...before, closing]);
+            check(label, data, before.length, malformed(FORBIDDEN), reader);
+        }
+    }
+});
+
+test("an index in a segment with a keys or sealed frame is refused for depth only without an earlier failure", () => {
+    const pack = sealedFrame(4, 1, inner(2, QUADS, ONE_QUAD));
+    const deep = chain(1023);
+    // After a stop code 99 is read past. The directory entry without a field fails before the deep
+    // item. The fields of a graph name of the later tag 9 are read past, so no failure stands
+    // before a deep item in them.
+    const failing = `81821863018180${deep}`;
+    const deepName = `8081828209${deep}80`;
+    const both = [[DEPTH, FORBIDDEN], "unchecked", "malformed"] as Outcome;
+    for (const [label, closing, want] of [
+        [
+            "index",
+            frame(15, `8201${ZERO}`, `86${failing}808080`),
+            malformed(FORBIDDEN),
+        ],
+        [
+            "structural",
+            frame(21, `8201${ZERO}`, `84${failing}80`),
+            malformed(FORBIDDEN),
+        ],
+        ["deep index", frame(15, `8201${ZERO}`, `86${deepName}80808080`), both],
+        [
+            "deep structural",
+            frame(21, `8201${ZERO}`, `84${deepName}8080`),
+            both,
+        ],
+    ] as const) {
+        const data = segment(4, [KEYS, pack, UNKNOWN, closing]);
+        check(label, data, 3, want);
+    }
+});
+
+test("a critical frame of a type that the reader holds does not stop the claims of an index", () => {
+    // The wrong flag refuses the snapshot. The fold goes on, so the directory of the row after it
+    // is compared, and the empty one that the index states is false (P2-59, P5 4.3).
+    const snapshot = { ...frame(19, "80", "820180"), critical: true };
+    const index = frame(
+        15,
+        `8202${ZERO}`,
+        `8682821301820201808400000080${ZERO}810180`,
+    );
+    const data = segment(4, [snapshot, QUAD, index]);
+    const claims = read(data, 3, "whole").frames[2];
+    assert.deepEqual(outcomeOf(claims)[0], [
+        "index_claim_failed index_head",
+        "index_claim_failed index_root",
+        "index_claim_failed index_directory",
+    ]);
+});

@@ -13,6 +13,7 @@ import { mustEncode } from "./wire.js";
 import {
     NESTED_TERM_PAYLOAD,
     foldContent,
+    isSealedSegment,
     unionFolds,
     type ContentContext,
     type ContentFold,
@@ -631,7 +632,10 @@ function checkSegment(
     segment: WireSegment,
     deferred: string[],
     registry: bigint,
+    segmentRegistry: bigint | undefined,
 ): void {
+    // An index of such a segment is refused whatever its payload holds, so no check of it is owed.
+    if (isSealedSegment(segment, registry, segmentRegistry)) return;
     for (const frame of segment.frames) {
         if (frame.frameType === PARITY) continue;
         // A frame without its content is opaque and declares nothing (P7 1.3).
@@ -1533,7 +1537,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     budget.boundary();
     segments.forEach((segment, ordinal) => {
-        if (readable[ordinal]) checkSegment(segment, deferred, registry);
+        if (!readable[ordinal]) return;
+        const version = headers[ordinal]?.header.registryVersion;
+        checkSegment(segment, deferred, registry, version);
     });
     // The blob frames of each segment are judged, then folded in file order under one rebuild budget (P4 6.3).
     const blobRead = new BlobRead(

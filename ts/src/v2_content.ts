@@ -2701,14 +2701,18 @@ export function idBaseDiffers(content: Uint8Array, expected: bigint): boolean {
     }
 }
 
-/** Whether `segment` holds a `keys` or `sealed` frame, so that it has no index (P8-28). */
-function isSealedSegment(
+/**
+ * Whether `segment`, of registry version `segmentRegistry`, holds a `keys` or `sealed` frame for a
+ * reader of version `registry`, so that it has no index (P8-28).
+ */
+export function isSealedSegment(
     segment: WireSegment,
-    context: ContentContext,
+    registry: bigint,
+    segmentRegistry: bigint | undefined,
 ): boolean {
     return (
-        context.registry >= 2n &&
-        (context.segmentRegistry ?? 0n) >= 2n &&
+        registry >= 2n &&
+        (segmentRegistry ?? 0n) >= 2n &&
         segment.frames.some(
             ({ frameType }) =>
                 frameType === KEYS_FRAME || frameType === SEALED_FRAME,
@@ -2720,15 +2724,11 @@ function isSealedSegment(
 function indexFailure(
     segment: WireSegment,
     frame: WireFrame,
-    context: ContentContext,
 ): HeaderError | undefined {
     const outcome = segment.indexes.find(
         (index) => index.position === frame.position,
     )?.outcome;
-    return outcome?.kind === "malformed_payload" &&
-        !isSealedSegment(segment, context)
-        ? outcome.error
-        : undefined;
+    return outcome?.kind === "malformed_payload" ? outcome.error : undefined;
 }
 
 /**
@@ -2796,7 +2796,7 @@ function settleDepth(
         // The rules of the content record that only the fold can judge come before the payload.
         // The check of an index records a failure only where it stands before the refused item.
         const fails =
-            indexFailure(segment, frame, context) !== undefined ||
+            indexFailure(segment, frame) !== undefined ||
             (!stopped &&
                 (frame.frameType === TERMS_FRAME
                     ? idBaseDiffers(content, dictionary.reserved)
@@ -2833,7 +2833,11 @@ function judgeFrames(
     let stopped = false;
     const trail: TrailFrame[] = [];
     let ordinary = 0;
-    const sealedSegment = isSealedSegment(segment, context);
+    const sealedSegment = isSealedSegment(
+        segment,
+        context.registry,
+        context.segmentRegistry,
+    );
     for (const frame of segment.frames) {
         const type = frame.frameType;
         const entry: TrailFrame = {
@@ -2891,7 +2895,7 @@ function judgeFrames(
         }
         const failure =
             state.kind === "verified"
-                ? indexFailure(segment, frame, context)
+                ? indexFailure(segment, frame)
                 : undefined;
         if (failure !== undefined) {
             // An index whose payload is outside its grammar is opaque as malformed (P5 4.3).
