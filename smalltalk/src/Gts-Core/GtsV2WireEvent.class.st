@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier', 'hasTypedProblem' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier', 'hasTypedProblem', 'afterStop' ],
 	#category : #'Gts-Core'
 }
 
@@ -271,6 +271,12 @@ GtsV2WireEvent >> segmentRegistry: version [
 	segmentRegistry := version
 ]
 
+{ #category : #'nesting bound' }
+GtsV2WireEvent >> afterStop: aBoolean [
+	"Whether the fold of the segment had stopped before this frame."
+	afterStop := aBoolean
+]
+
 { #category : #validation }
 GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader [
 	"The first typed failure as the wire read judges it alone: the id base of a terms frame is its own, and no rule that needs an earlier item is judged."
@@ -319,6 +325,9 @@ GtsV2WireEvent >> judge: bytes before: position reader: reader base: base header
 		GtsV2MetadataGrammar check: type content: frame content bytes: bytes refusedAt: position
 			registry: registry reader: reader headerOffset: headerOffset.
 		^ nil ].
+	(afterStop == true and: [ #(15 21) includes: type ]) ifTrue: [
+		^ GtsV2PayloadGrammar firstFailureOfIndexAfterStop: type = 21 bytes: bytes refusedAt: position
+			registry: registry reader: reader ].
 	^ GtsV2PayloadGrammar firstFailureOfType: type content: frame content bytes: bytes refusedAt: position
 		registry: registry reader: reader base: base
 ]

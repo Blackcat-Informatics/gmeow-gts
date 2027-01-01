@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadGrammar,
 	#superclass : #Object,
-	#instVars : [ 'cursor', 'registry', 'reader' ],
+	#instVars : [ 'cursor', 'registry', 'reader', 'afterStop' ],
 	#category : #'Gts-Core'
 }
 
@@ -24,6 +24,14 @@ GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: by
 	The walk has no side effect. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
 	self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader base: base.
+	^ nil
+]
+
+{ #category : #decoding }
+GtsV2PayloadGrammar class >> firstFailureOfIndexAfterStop: structural bytes: bytes refusedAt: position registry: registry reader: reader [
+	"As firstFailureOfType:content:bytes:refusedAt:registry:reader: for an index that stands after the end of the fold, where a type of a later version is read past (P5 4.3)."
+	(self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; readPastLaterTypes; yourself)
+		indexStructural: structural.
 	^ nil
 ]
 
@@ -78,6 +86,11 @@ GtsV2PayloadGrammar >> reader: version [
 	reader := version
 ]
 
+{ #category : #initialization }
+GtsV2PayloadGrammar >> readPastLaterTypes [
+	afterStop := true
+]
+
 { #category : #private }
 GtsV2PayloadGrammar >> fail: reason [
 	^ GtsV2EnvelopeError signal: reason
@@ -109,7 +122,9 @@ GtsV2PayloadGrammar >> frameType [
 	| version last |
 	version := registry min: reader.
 	last := GtsV2UnknownContentCode lastFrameTypeFor: version.
-	^ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ]
+	^ [ self code: last introduced: [ :code | GtsV2UnknownContentCode frameTypeIntroduced: code ] ]
+		on: GtsV2UnknownContentCode
+		do: [ :unknown | afterStop == true ifTrue: [ nil ] ifFalse: [ unknown pass ] ]
 ]
 
 { #category : #private }

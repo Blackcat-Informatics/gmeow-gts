@@ -307,6 +307,26 @@ GtsV2NestingBoundTest >> testATypedFailureBeforeTheRefusalPointStands [
 ]
 
 { #category : #tests }
+GtsV2NestingBoundTest >> testALaterTypeIsReadPastInAnIndexAfterAStop [
+	"P5 4.3 and P1 6.3a: after the end of the fold a type of a later version in an index is read past, so the empty graph directory entry before the item at depth 1025 stands as wrong_length."
+	| start deep unknownType |
+	"One type run of type code 99, then a graph directory of one entry without a field."
+	start := #[129 130 24 99 1 129 128].
+	deep := self chain: 1023.
+	unknownType := self frame: (self frame: 30 content: #[128] payload: #[128]) with: { #critical -> true }.
+	{ unknownType. self stop } doWithIndex: [ :stop :number |
+		{
+			{ 15. #[134], start, deep, #[128 128 128] }.
+			{ 21. #[132], start, deep, #[128] }
+		} do: [ :row |
+			self
+				assert: (self segment: 4 frames: { stop. self frame: row first content: #[130 1], self zero payload: row second })
+				at: 2
+				gives: (self malformed: 5)
+				label: 'index ', row first printString, ' after stop ', number printString ] ]
+]
+
+{ #category : #tests }
 GtsV2NestingBoundTest >> testTheRefusalStandsWithoutAnEarlierFailure [
 	"P1 6.3a and P1 2.7: the reader's version decides, whatever the version of the segment; a value of a later version is no failure; the content of a frame with a broken link or a malformed envelope, or after a stop, is not judged."
 	| deep unjudgedKeys |

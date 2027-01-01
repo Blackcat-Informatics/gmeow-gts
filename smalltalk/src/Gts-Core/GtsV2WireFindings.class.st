@@ -514,6 +514,7 @@ GtsV2WireFindings >> typedFailureBeforeDepthOf: event [
 	"The typed failure that stands before the refusal of a deep item, #closed, or nil. A payload whose typed content is not judged keeps its refusal: a broken link, a malformed envelope, or a stopped fold, which an index frame is judged after."
 	(event link = #broken or: [ event problem notNil or: [ foldStopped and: [ event isIndex not ] ] ]) ifTrue: [ ^ nil ].
 	(self metadataContentFailureOf: event) ifNotNil: [ :reason | ^ reason ].
+	event afterStop: foldStopped.
 	^ event typedFailureIn: event payload deepBytes
 		before: (GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: event payload deepBytes)
 		reader: self readerRegistry base: termChecks nextId headerOffset: segmentStart
